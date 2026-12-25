@@ -1,0 +1,11 @@
+/target
+.env
+.env.*
+!.env.example
+!.env.e2e
+node_modules
+web/build
+web/.svelte-kit
+web/test-results
+web/playwright-report
+*.log

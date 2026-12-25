@@ -1,1 +1,151 @@
 # immich.gg
+
+A self-hosted, gaming-focused frontend for [Immich](https://immich.app). Organize, enrich, browse
+and share your game clips and screenshots in their original quality without duplicating your media.
+
+**Status: phase 1 of 5.** Sign-in, first-run setup and settings work; the library does not exist yet.
+
+| Phase | Contents |
+| --- | --- |
+| 1 | Skeleton, CI and tests, tunables, setup screen, Keycloak sign-in, Compose example |
+| 2 | Immich API keys (with a per-permission check), sync and browsing |
+| 3 | Player, public share links with expiry and revocation, rich Discord embeds |
+| 4 | Extras (titles, collections, game art), Grafana dashboards, Helm chart |
+| 5 | Chunked uploads and metadata editing |
+
+Immich owns the media, tags and people. immich.gg stores only what it adds.
+
+## Try it with Docker Compose
+
+```sh
+cd deploy/compose
+cp .env.example .env
+# set APP_SECRET_KEY (openssl rand -base64 32), DB_PASSWORD and IGG_IMMICH_URL
+docker compose up -d --build
+```
+
+Open <http://localhost:8080> and sign in as `admin` or `user` (password `demo`). With
+`IGG_IMMICH_URL` left empty you get the setup screen instead; its token is in
+`docker compose logs immichgg`.
+
+`COMPOSE_PROFILES` in `.env` picks what Compose runs besides immich.gg:
+
+| Profile | Service | To use your own instead |
+| --- | --- | --- |
+| `postgres` | PostgreSQL 18 | `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` |
+| `valkey` | Valkey | `IGG_VALKEY_HOST`, `_PORT`, `_USERNAME`, `_PASSWORD`, `_TLS` |
+| `keycloak` | Keycloak (development mode) | `IGG_KEYCLOAK_URL`, `_REALM`, `_CLIENT_ID`, `_CLIENT_SECRET` |
+| `immich` | Immich | `IGG_IMMICH_URL` |
+| `traefik` | Traefik | route to port 8080; see the labels on `immichgg` |
+| `monitoring` | Prometheus and Grafana | scrape `immichgg:9090/metrics` |
+
+The bundled services are for trying things out: plain HTTP and example passwords.
+
+## Configuration
+
+Only the database connection and `APP_SECRET_KEY` must come from the environment. Everything else is
+a **tunable**: stored in the `tunables` table, edited in the setup screen or under Settings, and
+picked up by every running instance without a restart (also when you change the table with `psql`).
+
+Setting `IGG_<KEY>` pins a tunable from the environment; it then shows as locked in the UI.
+
+### Environment
+
+| Variable | Default | |
+| --- | --- | --- |
+| `DB_HOST`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | required | The role must own the database |
+| `APP_SECRET_KEY` | required | 32+ characters; encrypts secrets in the database and Valkey |
+| `DB_PORT` | `5432` | |
+| `DB_SSLMODE` | `prefer` | |
+| `DB_MAX_CONNECTIONS` | `10` | |
+| `SETUP_TOKEN` | generated | 16+ characters |
+| `LISTEN_ADDR` | `0.0.0.0:8080` | |
+| `METRICS_ADDR` | `0.0.0.0:9090` | `off` disables it. Do not expose it publicly |
+| `STATIC_DIR` | `web/build` | `/app/web` in the image |
+| `TRUSTED_PROXIES` | private ranges | CIDRs whose `X-Forwarded-*` headers are believed |
+| `LOG_LEVEL` | `info` | |
+| `LOG_FORMAT` | `text` | or `json` |
+
+`DB_PASSWORD`, `APP_SECRET_KEY`, `SETUP_TOKEN` and secret tunables also accept `<NAME>_FILE`.
+
+### Tunables
+
+| Key | Default |
+| --- | --- |
+| `KEYCLOAK_URL`, `KEYCLOAK_REALM`, `KEYCLOAK_CLIENT_ID`, `KEYCLOAK_CLIENT_SECRET` | required |
+| `KEYCLOAK_INTERNAL_URL` | same as `KEYCLOAK_URL` |
+| `KEYCLOAK_ROLE_CLAIM` | `immich.gg_role` |
+| `VALKEY_HOST` | required |
+| `VALKEY_PORT` | `6379` |
+| `VALKEY_USERNAME`, `VALKEY_PASSWORD` | none |
+| `VALKEY_TLS` | `FALSE` |
+| `VALKEY_DATABASE` | `0` |
+| `VALKEY_KEY_PREFIX` | `igg:` |
+| `IMMICH_URL` | required |
+| `SESSION_MAX_HOURS` | `720` |
+
+## Keycloak
+
+1. Create an OpenID Connect client with **client authentication** and the **standard flow** on.
+2. For every hostname immich.gg is reached at, add `https://<host>/api/auth/callback` to
+   *Valid redirect URIs* and `https://<host>/` to *Valid post logout redirect URIs*.
+3. Set *Backchannel logout URL* to `https://<host>/api/auth/backchannel-logout` (any address
+   Keycloak can reach), with *session required* on.
+4. Create the client roles `admin` and `user`, and assign them to users or groups.
+5. In the client's dedicated scope add a **User Client Role** mapper for this client:
+   - Token claim name: `immich\.gg_role` (the backslash stops Keycloak nesting it)
+   - Multivalued and *Add to ID token*: on
+
+Anyone without the claim is refused. Role changes apply within one access token lifetime.
+
+Sessions last as long as Keycloak keeps refreshing them, so the realm's *SSO Session Idle* (30
+minutes by default) is also how long an idle visitor stays signed in. Raise it, or enable *Remember
+me*, for longer sessions.
+
+## Valkey
+
+An ACL user limited to the key prefix is enough:
+
+```
+user immichgg on >PASSWORD ~igg:* &igg:* +@all -@dangerous +info
+```
+
+Use `maxmemory-policy volatile-lru`, and `appendonly yes` so a restart does not sign people out.
+Nothing in Valkey needs backing up.
+
+## Reverse proxy and backups
+
+immich.gg builds its redirect URLs from the request, so it works at several hostnames. The proxy must
+pass `Host` and `X-Forwarded-Proto` (Traefik does), and its address must be in `TRUSTED_PROXIES`.
+
+All durable state is in PostgreSQL. Back up the database, and keep `APP_SECRET_KEY` with your
+configuration: without it the stored secrets must be entered again.
+
+Health checks: `/healthz` (process) and `/readyz` (database and Valkey).
+
+## Development
+
+Needs Rust (version in `rust-toolchain.toml`), Node 26, PostgreSQL 18 and Valkey.
+
+```sh
+cargo test                                  # unit and integration tests
+cd web && npm ci && npm run check && npm test && npm run build
+```
+
+Integration tests create and drop their own databases. Point them elsewhere with `TEST_DB_HOST`,
+`TEST_DB_PORT`, `TEST_DB_USER`, `TEST_DB_PASSWORD`, `TEST_VALKEY_HOST` and `TEST_VALKEY_PORT`
+(defaults: `postgres`/`postgres` on localhost, Valkey on 6379).
+
+To run locally, export the required variables, run `cargo run`, and in `web/` run `npm run dev`.
+
+Browser tests run against the Compose stack:
+
+```sh
+cd deploy/compose
+docker compose --env-file .env.e2e -f compose.yaml -f compose.e2e.yaml up -d --build
+cd ../../web && npx playwright install --with-deps chromium && npm run test:e2e
+```
+
+## License
+
+[Apache-2.0](LICENSE)

@@ -1,0 +1,12 @@
+*
+!Cargo.toml
+!Cargo.lock
+!.cargo
+!src
+!migrations
+!web
+web/node_modules
+web/build
+web/.svelte-kit
+web/test-results
+web/playwright-report

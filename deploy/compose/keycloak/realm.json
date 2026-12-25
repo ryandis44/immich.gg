@@ -1,0 +1,79 @@
+{
+  "realm": "immichgg",
+  "enabled": true,
+  "clients": [
+    {
+      "clientId": "immich.gg",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "${REALM_CLIENT_SECRET}",
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": ["${REALM_APP_URL}/api/auth/callback"],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "${REALM_APP_URL}/",
+        "backchannel.logout.url": "http://immichgg:8080/api/auth/backchannel-logout",
+        "backchannel.logout.session.required": "true"
+      },
+      "protocolMappers": [
+        {
+          "name": "immich.gg_role",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-client-role-mapper",
+          "config": {
+            "usermodel.clientRoleMapping.clientId": "immich.gg",
+            "claim.name": "immich\\.gg_role",
+            "jsonType.label": "String",
+            "multivalued": "true",
+            "id.token.claim": "true",
+            "access.token.claim": "false",
+            "userinfo.token.claim": "false"
+          }
+        }
+      ]
+    }
+  ],
+  "roles": {
+    "client": {
+      "immich.gg": [{ "name": "admin" }, { "name": "user" }]
+    }
+  },
+  "groups": [
+    { "name": "immich.gg-admin", "clientRoles": { "immich.gg": ["admin"] } },
+    { "name": "immich.gg-user", "clientRoles": { "immich.gg": ["user"] } }
+  ],
+  "users": [
+    {
+      "username": "admin",
+      "enabled": true,
+      "firstName": "Demo",
+      "lastName": "Admin",
+      "email": "admin@example.com",
+      "emailVerified": true,
+      "groups": ["immich.gg-admin"],
+      "credentials": [{ "type": "password", "value": "${REALM_DEMO_PASSWORD}" }]
+    },
+    {
+      "username": "user",
+      "enabled": true,
+      "firstName": "Demo",
+      "lastName": "User",
+      "email": "user@example.com",
+      "emailVerified": true,
+      "groups": ["immich.gg-user"],
+      "credentials": [{ "type": "password", "value": "${REALM_DEMO_PASSWORD}" }]
+    },
+    {
+      "username": "norole",
+      "enabled": true,
+      "firstName": "No",
+      "lastName": "Role",
+      "email": "norole@example.com",
+      "emailVerified": true,
+      "credentials": [{ "type": "password", "value": "${REALM_DEMO_PASSWORD}" }]
+    }
+  ]
+}
