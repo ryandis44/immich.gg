@@ -74,7 +74,7 @@ Setting `IGG_<KEY>` pins a tunable from the environment; it then shows as locked
 | --- | --- |
 | `KEYCLOAK_URL`, `KEYCLOAK_REALM`, `KEYCLOAK_CLIENT_ID`, `KEYCLOAK_CLIENT_SECRET` | required |
 | `KEYCLOAK_INTERNAL_URL` | same as `KEYCLOAK_URL` |
-| `KEYCLOAK_ROLE_CLAIM` | `immich.gg_role` |
+| `KEYCLOAK_ROLE_CLAIM` | `immichgg_role` |
 | `VALKEY_HOST` | required |
 | `VALKEY_PORT` | `6379` |
 | `VALKEY_USERNAME`, `VALKEY_PASSWORD` | none |
@@ -93,7 +93,7 @@ Setting `IGG_<KEY>` pins a tunable from the environment; it then shows as locked
    Keycloak can reach), with *session required* on.
 4. Create the client roles `admin` and `user`, and assign them to users or groups.
 5. In the client's dedicated scope add a **User Client Role** mapper for this client:
-   - Token claim name: `immich\.gg_role` (the backslash stops Keycloak nesting it)
+   - Token claim name: `immichgg_role`
    - Multivalued and *Add to ID token*: on
 
 Anyone without the claim is refused. Role changes apply within one access token lifetime.

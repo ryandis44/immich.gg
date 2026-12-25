@@ -47,20 +47,14 @@ impl Role {
         }
     }
 
-    /// Reads the role claim. Accepts a string or an array (Keycloak role mappers emit arrays), and
-    /// a claim that Keycloak nested because the dot in its name was not escaped.
+    /// Reads the role claim. Accepts a string or an array (Keycloak role mappers emit arrays).
     pub fn from_claims(claims: &Map<String, Value>, claim: &str) -> Option<Role> {
-        let value = claims.get(claim).or_else(|| {
-            let mut parts = claim.split('.');
-            let first = claims.get(parts.next()?)?;
-            parts.try_fold(first, |value, part| value.get(part))
-        })?;
         let parse = |v: &Value| match v.as_str()? {
             "admin" => Some(Role::Admin),
             "user" => Some(Role::User),
             _ => None,
         };
-        match value {
+        match claims.get(claim)? {
             Value::Array(values) => values
                 .iter()
                 .filter_map(parse)
@@ -418,20 +412,16 @@ mod tests {
     use serde_json::json;
 
     fn role(claims: Value) -> Option<Role> {
-        Role::from_claims(claims.as_object().unwrap(), "immich.gg_role")
+        Role::from_claims(claims.as_object().unwrap(), "immichgg_role")
     }
 
     #[test]
     fn reads_role_claim() {
-        assert_eq!(role(json!({"immich.gg_role": "admin"})), Some(Role::Admin));
-        assert_eq!(role(json!({"immich.gg_role": "user"})), Some(Role::User));
+        assert_eq!(role(json!({"immichgg_role": "admin"})), Some(Role::Admin));
+        assert_eq!(role(json!({"immichgg_role": "user"})), Some(Role::User));
         assert_eq!(
-            role(json!({"immich.gg_role": ["user", "admin"]})),
+            role(json!({"immichgg_role": ["user", "admin"]})),
             Some(Role::Admin)
-        );
-        assert_eq!(
-            role(json!({"immich": {"gg_role": "user"}})),
-            Some(Role::User)
         );
     }
 
@@ -439,10 +429,10 @@ mod tests {
     fn anything_else_grants_nothing() {
         for claims in [
             json!({}),
-            json!({"immich.gg_role": "Admin"}),
-            json!({"immich.gg_role": "superadmin"}),
-            json!({"immich.gg_role": []}),
-            json!({"immich.gg_role": true}),
+            json!({"immichgg_role": "Admin"}),
+            json!({"immichgg_role": "superadmin"}),
+            json!({"immichgg_role": []}),
+            json!({"immichgg_role": true}),
             json!({"immich_role": "admin"}),
         ] {
             assert_eq!(role(claims.clone()), None, "{claims}");

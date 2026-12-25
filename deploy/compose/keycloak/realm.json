@@ -20,12 +20,12 @@
       },
       "protocolMappers": [
         {
-          "name": "immich.gg_role",
+          "name": "immichgg_role",
           "protocol": "openid-connect",
           "protocolMapper": "oidc-usermodel-client-role-mapper",
           "config": {
             "usermodel.clientRoleMapping.clientId": "immich.gg",
-            "claim.name": "immich\\.gg_role",
+            "claim.name": "immichgg_role",
             "jsonType.label": "String",
             "multivalued": "true",
             "id.token.claim": "true",

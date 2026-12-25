@@ -157,7 +157,7 @@ impl Fake {
             "email": format!("{}@example.com", person.username),
         });
         if let Some(roles) = &person.roles {
-            claims["immich.gg_role"] = roles.clone();
+            claims["immichgg_role"] = roles.clone();
         }
         if let Some(nonce) = nonce {
             claims["nonce"] = nonce.into();

@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 
 const password = process.env.DEMO_PASSWORD ?? 'demo';
+const keycloak = 'http://localhost:8081';
 
 async function signIn(page: Page, username: string) {
 	await page.goto('/');
@@ -33,6 +34,28 @@ test('a user gets in without administrator features', async ({ page }) => {
 	await expect(page.getByRole('link', { name: 'Settings' })).toHaveCount(0);
 	await page.goto('/settings');
 	await expect(page.getByText('Only administrators can change settings.')).toBeVisible();
+});
+
+test('ending the session in Keycloak signs the browser out at once', async ({ page, request }) => {
+	await signIn(page, 'user');
+	await expect(page.getByTestId('role')).toHaveText('user');
+
+	const token = await request.post(`${keycloak}/realms/master/protocol/openid-connect/token`, {
+		form: {
+			client_id: 'admin-cli',
+			grant_type: 'password',
+			username: 'admin',
+			password: process.env.KEYCLOAK_ADMIN_PASSWORD ?? 'admin'
+		}
+	});
+	const headers = { authorization: `Bearer ${(await token.json()).access_token}` };
+	const admin = `${keycloak}/admin/realms/immichgg/users`;
+	const [user] = await (await request.get(`${admin}?username=user&exact=true`, { headers })).json();
+	expect((await request.post(`${admin}/${user.id}/logout`, { headers })).ok()).toBe(true);
+
+	// The access token is still fresh, so only Keycloak's back-channel call can have done this.
+	await page.reload();
+	await expect(page.getByRole('link', { name: 'Sign in' })).toBeVisible();
 });
 
 test('an account without a role is refused', async ({ page }) => {

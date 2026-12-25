@@ -104,7 +104,7 @@ definitions! {
         "From the client's Credentials tab";
     KEYCLOAK_INTERNAL_URL: Url, false, None, "Keycloak", "Internal URL",
         "Optional URL the server uses to reach Keycloak, if it differs from the public one";
-    KEYCLOAK_ROLE_CLAIM: Text, true, Some("immich.gg_role"), "Keycloak", "Role claim",
+    KEYCLOAK_ROLE_CLAIM: Text, true, Some("immichgg_role"), "Keycloak", "Role claim",
         "ID token claim whose value is admin or user";
     VALKEY_HOST: Text, true, None, "Valkey", "Host",
         "Hostname of Valkey (or Redis)";
