@@ -3,8 +3,9 @@
 A self-hosted, gaming-focused frontend for [Immich](https://immich.app). Organize, enrich, browse
 and share your game clips and screenshots in their original quality without duplicating your media.
 
-**Status: phase 3 of 5.** Link your Immich API key, choose albums, browse your clips and
-screenshots by game, person, type and year, play them, and share them with public links.
+**Status: phase 3 of 5, plus the extras of phase 4.** Link your Immich API key, choose albums,
+browse your clips and screenshots by game, person, type and year, play them, title them, collect
+them, and share them with public links. Grafana dashboards and the Helm chart are still to come.
 
 Needs Immich 4.0 or newer.
 
@@ -66,17 +67,48 @@ named people Immich knows. immich.gg copies this metadata into PostgreSQL every
 `SYNC_INTERVAL_MINUTES`, or on *Sync now*. The pictures and videos stay in Immich and are fetched
 with your own key; only you see your library. Unlinking removes everything that was copied.
 
+Immich only lets a key read the tags of its own uploads, so other people's items in a shared album
+appear without a game.
+
+## Titles and collections
+
+These live in immich.gg's database; nothing is written to Immich. They are kept if you unlink your
+API key.
+
+- Give any item your own title and description in the viewer.
+- A collection is a hand-picked set across games, such as *Best of 2026*. Add items from the viewer,
+  and filter the library by collection.
+- A collection can be shared with one link. It shows whatever the collection holds at the time,
+  **including items added after the link was made**.
+
+## Game art
+
+The *Games* page can show cover art from [SteamGridDB](https://www.steamgriddb.com),
+[IGDB](https://www.igdb.com), or both with a switch. An administrator adds the credentials under
+*Settings*:
+
+- SteamGridDB: an API key from your account preferences. Its terms allow personal, non-commercial
+  use.
+- IGDB: the client ID and secret of an application registered at
+  [dev.twitch.tv](https://dev.twitch.tv/console/apps) (needs a Twitch account with two-factor
+  authentication).
+
+Art is looked up by the game's tag name, in the background, and the browser loads it from the
+source's servers. A game neither source can match keeps one of your own pictures. A wrong match
+cannot be corrected by hand yet; renaming the tag in Immich searches again.
+
 ## Playback and sharing
 
 Clips play from the original file. If the browser cannot show it (HEVC without a decoder, AVI), the
 player switches to Immich's H.264 copy by itself; *Compatible* selects it by hand. immich.gg never
 transcodes, so the copy's quality is whatever Immich's video transcoding settings produce.
 
-Any item can have public links that expire (1 hour to 30 days, or never) and can be revoked, from
-the viewer or under **Shared**.
+Any item or collection can have public links that expire (1 hour to 30 days, or never) and can be revoked, from
+the viewer, *Collections* or **Shared**.
 
 - A visitor gets the original file, **including any metadata embedded in it**, plus the game and
-  capture date. Names of people, file names and your name are not shown.
+  capture date, and your title and description. Names of people, file names and your name are not
+  shown.
 - Links pasted into Discord embed the picture, or a player. A clip that is 8-bit H.264 with AAC
   sound and no larger than `EMBED_MAX_ORIGINAL_MB` plays in full quality; anything else plays
   Immich's copy. immich.gg finds this out from the file's header when it is shared. Discord itself
@@ -132,6 +164,8 @@ Setting `IGG_<KEY>` pins a tunable from the environment; it then shows as locked
 | `SYNC_INTERVAL_MINUTES` | `15` |
 | `PUBLIC_URL` | the address in use |
 | `EMBED_MAX_ORIGINAL_MB` | `500` |
+| `STEAMGRIDDB_API_KEY` | none |
+| `IGDB_CLIENT_ID`, `IGDB_CLIENT_SECRET` | none |
 | `SESSION_MAX_HOURS` | `720` |
 
 ## Keycloak

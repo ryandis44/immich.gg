@@ -4,7 +4,8 @@
 	import { expiry } from './format';
 	import type { Share } from './types';
 
-	let { assetId }: { assetId: string } = $props();
+	let { target }: { target: { asset_id: string } | { collection_id: string } } = $props();
+	const query = $derived(new URLSearchParams(target).toString());
 
 	const choices = [
 		['1', '1 hour'],
@@ -20,18 +21,18 @@
 
 	async function attempt(action: () => Promise<unknown>) {
 		error = '';
-		const asset = assetId;
+		const wanted = query;
 		try {
 			await action();
-			const result = await api<{ shares: Share[] }>(`/api/shares?asset_id=${asset}`);
-			if (asset === assetId) shares = result.shares;
+			const result = await api<{ shares: Share[] }>(`/api/shares?${wanted}`);
+			if (wanted === query) shares = result.shares;
 		} catch (e) {
 			error = (e as Error).message;
 		}
 	}
 
 	$effect(() => {
-		void assetId;
+		void query;
 		shares = [];
 		attempt(async () => {});
 	});
@@ -40,7 +41,7 @@
 		attempt(() =>
 			api('/api/shares', {
 				method: 'POST',
-				body: { asset_id: assetId, expires_in_hours: hours ? Number(hours) : null }
+				body: { ...target, expires_in_hours: hours ? Number(hours) : null }
 			})
 		);
 
@@ -58,7 +59,12 @@
 		<button class="btn-primary shrink-0" onclick={create}>Create link</button>
 	</div>
 	<p class="text-xs text-slate-400">
-		Anyone with the link can watch and download the original file, without signing in.
+		{#if 'asset_id' in target}
+			Anyone with the link can watch and download the original file, without signing in.
+		{:else}
+			Anyone with the link can watch and download the originals of everything in this collection,
+			including what you add later.
+		{/if}
 	</p>
 	{#if error}<p class="text-sm text-rose-400" role="alert">{error}</p>{/if}
 	<ul class="space-y-3">

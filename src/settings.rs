@@ -6,7 +6,7 @@ use redis::AsyncCommands;
 use serde::Serialize;
 
 use crate::{
-    App, immich, oidc,
+    App, art, immich, oidc,
     tunables::{DEFINITIONS, Kind, Snapshot, definition, keys},
     valkey,
 };
@@ -154,9 +154,19 @@ pub async fn test(app: &App, candidate: &Snapshot) -> Vec<Check> {
         Ok(format!("Immich {version}"))
     };
     let (valkey, keycloak, immich) = tokio::join!(valkey, keycloak, immich);
-    vec![
+    let mut checks = vec![
         outcome("Valkey", valkey),
         outcome("Keycloak", keycloak),
         outcome("Immich", immich),
-    ]
+    ];
+    // Optional, so only tried when set. Named after their settings group, see `affects`.
+    for source in art::sources(candidate) {
+        let name = if source == art::IGDB {
+            "IGDB"
+        } else {
+            "SteamGridDB"
+        };
+        checks.push(outcome(name, art::check(app, candidate, source).await));
+    }
+    checks
 }

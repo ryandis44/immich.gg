@@ -51,6 +51,9 @@ fn escape(text: &str) -> String {
 }
 
 pub fn title(shared: &Shared) -> String {
+    if let Some(title) = &shared.title {
+        return title.clone();
+    }
     let kind = if shared.kind == "video" {
         "clip"
     } else {
@@ -63,12 +66,16 @@ pub fn title(shared: &Shared) -> String {
 }
 
 fn description(shared: &Shared) -> String {
-    match shared.duration_ms.filter(|_| shared.kind == "video") {
+    let facts = match shared.duration_ms.filter(|_| shared.kind == "video") {
         Some(ms) => {
             let seconds = (ms + 500) / 1000;
             format!("{}:{:02} · {}", seconds / 60, seconds % 60, shared.taken_on)
         }
         None => shared.taken_on.clone(),
+    };
+    match &shared.description {
+        Some(text) => format!("{text}\n{facts}"),
+        None => facts,
     }
 }
 
@@ -91,12 +98,10 @@ fn tags(shared: &Shared, page: &str, source: Source) -> String {
     } else {
         format!("{page}/image.jpg")
     };
-    let title = title(shared);
-    let description = description(shared);
     let mut properties = vec![
         ("og:site_name", "immich.gg".to_owned()),
-        ("og:title", title),
-        ("og:description", description),
+        ("og:title", title(shared)),
+        ("og:description", description(shared)),
         ("og:url", page.to_owned()),
         (
             "og:type",
@@ -104,10 +109,7 @@ fn tags(shared: &Shared, page: &str, source: Source) -> String {
         ),
         ("og:image", image.clone()),
     ];
-    let mut names = vec![
-        ("theme-color", ACCENT.to_owned()),
-        ("robots", "noindex".into()),
-    ];
+    let mut names = names();
     let size = shared.width.zip(shared.height);
     if player {
         let file = if source == Source::Original {
@@ -143,6 +145,20 @@ fn tags(shared: &Shared, page: &str, source: Source) -> String {
         ]);
     }
 
+    meta(properties, names)
+}
+
+type Pairs = Vec<(&'static str, String)>;
+
+/// What every share page says.
+fn names() -> Pairs {
+    vec![
+        ("theme-color", ACCENT.to_owned()),
+        ("robots", "noindex".into()),
+    ]
+}
+
+fn meta(properties: Pairs, names: Pairs) -> String {
     let mut out = String::new();
     for (attribute, pairs) in [("property", properties), ("name", names)] {
         for (name, value) in pairs {
@@ -158,11 +174,41 @@ fn tags(shared: &Shared, page: &str, source: Source) -> String {
 
 /// Puts the tags into the app shell, replacing its own theme colour.
 pub fn page(shell: &str, shared: &Shared, url: &str, source: Source) -> String {
-    let head = format!(
-        "<title>{}</title>\n{}</head>",
-        escape(&title(shared)),
-        tags(shared, url, source)
-    );
+    insert(shell, &title(shared), &tags(shared, url, source))
+}
+
+/// A shared collection embeds as its name and newest picture.
+pub fn collection_page(shell: &str, name: &str, items: &[Shared], url: &str) -> String {
+    let videos = items.iter().filter(|i| i.kind == "video").count();
+    let count = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
+    let mut properties = vec![
+        ("og:site_name", "immich.gg".to_owned()),
+        ("og:title", name.to_owned()),
+        (
+            "og:description",
+            format!(
+                "{} · {}",
+                count(videos, "clip"),
+                count(items.len() - videos, "screenshot")
+            ),
+        ),
+        ("og:url", url.to_owned()),
+        ("og:type", "website".into()),
+    ];
+    let mut names = names();
+    if !items.is_empty() {
+        let image = format!("{url}/image.jpg");
+        properties.push(("og:image", image.clone()));
+        names.extend([
+            ("twitter:card", "summary_large_image".into()),
+            ("twitter:image", image),
+        ]);
+    }
+    insert(shell, name, &meta(properties, names))
+}
+
+fn insert(shell: &str, title: &str, tags: &str) -> String {
+    let head = format!("<title>{}</title>\n{tags}</head>", escape(title));
     let shell = shell.replace(r##"<meta name="theme-color" content="#0b0d14" />"##, "");
     shell.replacen("</head>", &head, 1)
 }
@@ -174,6 +220,7 @@ mod tests {
     fn shared(kind: &str, mime: &str, game: &str) -> Shared {
         Shared {
             owner: uuid::Uuid::nil(),
+            public_id: None,
             asset_id: uuid::Uuid::nil(),
             kind: kind.into(),
             file_name: "f".into(),
@@ -186,6 +233,8 @@ mod tests {
             taken_on: "Jan 2, 2026".into(),
             expires_at: None,
             games: vec![game.into()],
+            title: None,
+            description: None,
         }
     }
 
@@ -268,6 +317,23 @@ mod tests {
         let html = page(SHELL, &video, "https://h/s/t", Source::Poster);
         assert!(!html.contains("og:video"), "{html}");
         assert!(html.contains(r#"content="https://h/s/t/image.jpg""#));
+    }
+
+    #[test]
+    fn the_owners_words_are_used() {
+        let mut video = shared("video", "video/mp4", "Halo");
+        video.title = Some("Ace <3".into());
+        video.description = Some("Last round".into());
+        let html = page(SHELL, &video, "https://h/s/t", Source::Copy);
+        assert!(html.contains("<title>Ace &lt;3</title>"), "{html}");
+        assert!(
+            html.contains("content=\"Last round\n1:35 · Jan 2, 2026\""),
+            "{html}"
+        );
+        let html = collection_page(SHELL, "Best \"26", &[video], "https://h/s/t");
+        assert!(html.contains("content=\"Best &quot;26\""), "{html}");
+        assert!(html.contains("1 clip · 0 screenshots"), "{html}");
+        assert!(html.contains("content=\"https://h/s/t/image.jpg\""));
     }
 
     #[test]

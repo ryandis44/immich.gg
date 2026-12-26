@@ -1,7 +1,9 @@
 pub mod accounts;
+pub mod art;
 pub mod config;
 pub mod crypto;
 pub mod embed;
+pub mod extras;
 pub mod http;
 pub mod immich;
 pub mod library;
@@ -46,6 +48,7 @@ pub struct App {
     pub media: reqwest::Client,
     /// Wakes the sync worker when something was requested on this instance.
     pub sync_wake: tokio::sync::Notify,
+    pub art_tokens: art::Tokens,
 }
 
 pub type AppState = Arc<App>;
@@ -91,6 +94,7 @@ impl App {
             tunables,
             http,
             sync_wake: Default::default(),
+            art_tokens: Default::default(),
         }))
     }
 

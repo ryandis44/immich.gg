@@ -8,7 +8,7 @@
 	import { thumbnailUrl, type Facets, type Item } from './types';
 	import Viewer from './Viewer.svelte';
 
-	let { facets }: { facets: Facets } = $props();
+	let { facets, onchange }: { facets: Facets; onchange: () => void } = $props();
 
 	const filters = $derived(readFilters(page.url.searchParams));
 	const query = $derived(writeFilters(filters).toString());
@@ -80,6 +80,12 @@
 		if (openIndex + by >= items.length - 5) load(false);
 	}
 
+	/** Something was renamed or collected in the viewer. */
+	function changed(id: string, title: string | null) {
+		items = items.map((item) => (item.id === id ? { ...item, title } : item));
+		onchange();
+	}
+
 	const types = [
 		['', 'All'],
 		['video', 'Clips'],
@@ -127,6 +133,19 @@
 			<option value={person.id}>{person.name} ({person.count})</option>
 		{/each}
 	</select>
+	{#if facets.collections.length}
+		<select
+			class="field sm:w-52"
+			aria-label="Collection"
+			value={filters.collection}
+			onchange={(event) => change({ collection: event.currentTarget.value })}
+		>
+			<option value="">Any collection</option>
+			{#each facets.collections as collection (collection.id)}
+				<option value={collection.id}>{collection.name} ({collection.count})</option>
+			{/each}
+		</select>
+	{/if}
 	<select
 		class="field sm:w-32"
 		aria-label="Year"
@@ -158,7 +177,9 @@
 					<button
 						class="relative block aspect-video w-full cursor-pointer overflow-hidden rounded-xl border border-line hover:border-accent"
 						data-testid="tile"
-						aria-label={`${item.kind === 'video' ? 'Clip' : 'Screenshot'}${item.games.length ? `, ${item.games.join(', ')}` : ''}`}
+						aria-label={[item.kind === 'video' ? 'Clip' : 'Screenshot', item.title, ...item.games]
+							.filter(Boolean)
+							.join(', ')}
 						onclick={() => open(item.id)}
 					>
 						<Thumb src={thumbnailUrl(item.id, item.version)} hash={item.thumbhash} />
@@ -169,11 +190,11 @@
 								▶ {duration(item.duration_ms ?? 0)}
 							</span>
 						{/if}
-						{#if item.games.length}
+						{#if item.title || item.games.length}
 							<span
 								class="absolute inset-x-0 bottom-0 truncate bg-linear-to-t from-black/85 px-2 pt-4 pb-1 text-left text-xs font-semibold"
 							>
-								{item.games.join(' · ')}
+								{item.title ?? item.games.join(' · ')}
 							</span>
 						{/if}
 					</button>
@@ -206,5 +227,6 @@
 		onstep={step}
 		onclose={() => history.back()}
 		onfilter={(update) => change(update)}
+		onchange={changed}
 	/>
 {/if}

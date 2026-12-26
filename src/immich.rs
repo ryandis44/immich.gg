@@ -1,6 +1,6 @@
 //! Immich API client (Immich 4.0+), used with each user's own API key.
 
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 
 use anyhow::{Context, Result, anyhow, bail};
 use reqwest::{Method, RequestBuilder, Response, StatusCode, header};
@@ -59,6 +59,7 @@ pub struct Person {
 #[serde(rename_all = "camelCase")]
 pub struct Asset {
     pub id: Uuid,
+    pub owner_id: Uuid,
     #[serde(rename = "type")]
     pub kind: String,
     pub original_file_name: String,
@@ -238,14 +239,28 @@ impl<'a> Immich<'a> {
         }
     }
 
-    pub async fn tags_for(&self, assets: &[Uuid]) -> Result<Vec<TaggedAssets>, Error> {
+    /// Immich only reads tags for the key owner's uploads, and refuses a request naming anyone
+    /// else's. So each owner is asked about separately, and refusals leave those items untagged.
+    pub async fn tags_for(&self, assets: &[Asset]) -> Result<Vec<TaggedAssets>, Error> {
+        let mut owners: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+        for asset in assets {
+            owners.entry(asset.owner_id).or_default().push(asset.id);
+        }
         let mut tagged = Vec::new();
-        for batch in assets.chunks(TAG_BATCH) {
-            let request = self
-                .request(Method::POST, "tags/assets/search")
-                .timeout(SEARCH_TIMEOUT)
-                .json(&json!({ "assetIds": batch }));
-            tagged.extend(self.json::<Vec<TaggedAssets>>(request).await?);
+        for ids in owners.values() {
+            for batch in ids.chunks(TAG_BATCH) {
+                let request = self
+                    .request(Method::POST, "tags/assets/search")
+                    .timeout(SEARCH_TIMEOUT)
+                    .json(&json!({ "assetIds": batch }));
+                match self.json::<Vec<TaggedAssets>>(request).await {
+                    Ok(found) => tagged.extend(found),
+                    Err(Error::Other(e)) if e.to_string().contains("no asset.update access") => {
+                        break;
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
         }
         Ok(tagged)
     }

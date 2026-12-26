@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use super::{ApiError, CurrentUser, media};
 use crate::{
-    AppState, accounts,
+    AppState, accounts, art,
     library::{self, Filter},
 };
 
@@ -120,7 +120,9 @@ async fn facets(
     State(app): State<AppState>,
     CurrentUser(user): CurrentUser,
 ) -> Result<Json<library::Facets>, ApiError> {
-    Ok(Json(library::facets(&app.db, user.user_id).await?))
+    let mut facets = library::facets(&app.db, user.user_id).await?;
+    facets.art_sources = art::sources(&app.tunables.snapshot());
+    Ok(Json(facets))
 }
 
 async fn assets(

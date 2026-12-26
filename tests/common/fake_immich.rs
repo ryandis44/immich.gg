@@ -32,6 +32,8 @@ pub struct FakeAsset {
     pub taken: &'static str,
     /// `(id, name, hidden)`
     pub people: Vec<(Uuid, Option<&'static str>, bool)>,
+    /// Someone else's upload, seen through a shared album.
+    pub theirs: bool,
 }
 
 #[derive(Default)]
@@ -148,6 +150,7 @@ async fn search(
                 .collect();
             json!({
                 "id": a.id,
+                "ownerId": Uuid::from_u128(u128::from(a.theirs)),
                 "type": if a.video { "VIDEO" } else { "IMAGE" },
                 "originalFileName": format!("{}.{}", a.id, if a.video { "mp4" } else { "png" }),
                 "originalMimeType": if a.video { "video/mp4" } else { "image/png" },
@@ -187,6 +190,17 @@ async fn tags_for_assets(
     let library = library.lock().unwrap();
     allow(&library, &headers, "tag.read")?;
     let wanted: Vec<Uuid> = serde_json::from_value(body["assetIds"].clone()).unwrap();
+    // As Immich does: tags can only be read for your own assets.
+    if library
+        .assets
+        .iter()
+        .any(|a| a.theirs && wanted.contains(&a.id))
+    {
+        return Err(refuse(
+            StatusCode::BAD_REQUEST,
+            "Not found or no asset.update access",
+        ));
+    }
     let tagged: Vec<Value> = library
         .tags
         .iter()

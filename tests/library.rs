@@ -4,7 +4,7 @@ use common::{
     fake_immich::{ALL, FakeAsset},
     *,
 };
-use immichgg::sync;
+use immichgg::{art, sync};
 use reqwest::{Client, StatusCode, header};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -32,6 +32,7 @@ fn seed(test: &TestApp) {
             .iter()
             .map(|&(p, name, h)| (id(p), name, h))
             .collect(),
+        theirs: false,
     };
     library.assets = vec![
         asset(
@@ -278,6 +279,25 @@ async fn sync_builds_games_and_people_from_the_chosen_albums() {
     assert_eq!(detail["games"], json!(["Halo", "Portal"]));
     assert_eq!(detail["people"].as_array().unwrap().len(), 2);
     assert_eq!(detail["size_bytes"], 1234);
+    test.stop().await;
+}
+
+#[tokio::test]
+async fn other_peoples_clips_in_an_album_sync_without_games() {
+    let test = TestApp::configured().await;
+    let browser = synced(&test).await;
+    test.fake.library.lock().unwrap().assets[0].theirs = true;
+    sqlx::query("UPDATE immich_accounts SET sync_requested_at = now()")
+        .execute(&test.app.db)
+        .await
+        .unwrap();
+    assert!(sync::sync_next(&test.app).await.unwrap());
+
+    let account = body(test.get(&browser, "/api/immich/account").await).await;
+    assert_eq!(account["account"]["sync"]["error"], Value::Null);
+    assert_eq!(account["account"]["sync"]["assets"], 5);
+    assert_eq!(ids(&test, &browser, "game=Halo").await, [id(2)]);
+    assert!(ids(&test, &browser, "untagged=true").await.contains(&id(1)));
     test.stop().await;
 }
 
@@ -799,5 +819,352 @@ async fn discord_gets_the_original_only_when_it_can_play_it() {
         .await
         .unwrap();
     assert_eq!(embedded(1).await, "/video.mp4");
+    test.stop().await;
+}
+
+async fn call(
+    test: &TestApp,
+    client: &Client,
+    method: reqwest::Method,
+    path: &str,
+    input: Value,
+) -> StatusCode {
+    send(test, client, method, path, input).await.0
+}
+
+async fn collection(test: &TestApp, browser: &Client, name: &str, assets: &[u128]) -> String {
+    use reqwest::Method as M;
+    let input = json!({ "name": name });
+    let (status, made) = send(test, browser, M::POST, "/api/collections", input).await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    let id_of = made["id"].as_str().unwrap().to_owned();
+    for &asset in assets {
+        let path = format!("/api/collections/{id_of}/items/{}", id(asset));
+        assert_eq!(
+            call(test, browser, M::PUT, &path, json!({})).await,
+            StatusCode::NO_CONTENT
+        );
+    }
+    id_of
+}
+
+#[tokio::test]
+async fn titles_are_the_owners_and_show_on_links() {
+    use reqwest::Method as M;
+    let test = TestApp::configured().await;
+    let browser = synced(&test).await;
+    let (other, _) = test.sign_in(Person::new("uma", Some("admin"))).await;
+    let path = format!("/api/library/assets/{}/title", id(1));
+    let words = json!({ "title": "  Ace  ", "description": "Last round" });
+
+    let denied = call(&test, &other, M::PUT, &path, words.clone()).await;
+    assert_eq!(denied, StatusCode::NOT_FOUND);
+    let long = json!({ "title": "x".repeat(101) });
+    let refused = call(&test, &browser, M::PUT, &path, long).await;
+    assert_eq!(refused, StatusCode::BAD_REQUEST);
+    let saved = call(&test, &browser, M::PUT, &path, words).await;
+    assert_eq!(saved, StatusCode::NO_CONTENT);
+
+    let detail = format!("/api/library/assets/{}", id(1));
+    let shown = body(test.get(&browser, &detail).await).await;
+    assert_eq!(
+        (&shown["title"], &shown["description"]),
+        (&json!("Ace"), &json!("Last round"))
+    );
+    let (_, made) = share(&test, &browser, 1, Value::Null).await;
+    assert_eq!(made["name"], "Ace");
+    let url = made["url"].as_str().unwrap();
+    let html = client()
+        .get(url)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(html.contains("<title>Ace</title>"), "{html}");
+    assert!(html.contains("content=\"Last round\n0:31"), "{html}");
+
+    // Cleared, it goes back to the game's name.
+    let cleared = call(&test, &browser, M::PUT, &path, json!({})).await;
+    assert_eq!(cleared, StatusCode::NO_CONTENT);
+    let shown = body(test.get(&browser, &detail).await).await;
+    assert_eq!(shown["title"], Value::Null);
+    test.stop().await;
+}
+
+#[tokio::test]
+async fn collections_gather_items_across_games() {
+    use reqwest::Method as M;
+    let test = TestApp::configured().await;
+    let browser = synced(&test).await;
+    let (other, _) = test.sign_in(Person::new("uma", Some("admin"))).await;
+    let best = collection(&test, &browser, "Best of 2026", &[1, 4, 4]).await;
+    let query = format!("collection={best}");
+
+    assert_eq!(ids(&test, &browser, &query).await, [id(1), id(4)]);
+    assert!(ids(&test, &other, &query).await.is_empty());
+    let facets = body(test.get(&browser, "/api/library/facets").await).await;
+    assert_eq!(facets["collections"][0]["count"], 2);
+    let detail = body(
+        test.get(&browser, &format!("/api/library/assets/{}", id(1)))
+            .await,
+    )
+    .await;
+    assert_eq!(detail["collections"], json!([best]));
+
+    let path = format!("/api/collections/{best}");
+    let outside = format!("{path}/items/{}", id(6));
+    let inside = format!("{path}/items/{}", id(1));
+    let name = json!({ "name": "best OF 2026" });
+    for (who, method, path) in [
+        (&browser, M::PUT, &outside),
+        (&other, M::PUT, &inside),
+        (&other, M::DELETE, &inside),
+        (&other, M::PATCH, &path),
+        (&other, M::DELETE, &path),
+    ] {
+        let status = call(&test, who, method, path, name.clone()).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+    }
+    let taken = call(&test, &browser, M::POST, "/api/collections", name).await;
+    assert_eq!(taken, StatusCode::CONFLICT);
+    let second = collection(&test, &browser, "Funny", &[]).await;
+    let clash = json!({ "name": "Best of 2026" });
+    let renamed = call(
+        &test,
+        &browser,
+        M::PATCH,
+        &format!("/api/collections/{second}"),
+        clash,
+    )
+    .await;
+    assert_eq!(renamed, StatusCode::CONFLICT);
+
+    // Unlinking removes the synced library, not what the user made.
+    call(&test, &browser, M::DELETE, "/api/immich/key", json!({})).await;
+    let list = body(test.get(&browser, "/api/collections").await).await;
+    assert_eq!(list["collections"].as_array().unwrap().len(), 2);
+    assert_eq!(list["collections"][0]["count"], 0);
+    let deleted = call(&test, &browser, M::DELETE, &path, json!({})).await;
+    assert_eq!(deleted, StatusCode::NO_CONTENT);
+    test.stop().await;
+}
+
+#[tokio::test]
+async fn a_collection_link_shows_what_it_holds_now() {
+    use reqwest::Method as M;
+    let test = TestApp::configured().await;
+    let browser = synced(&test).await;
+    let best = collection(&test, &browser, "Best of 2026", &[1, 2]).await;
+    let input = json!({ "collection_id": best, "expires_in_hours": null });
+    let (status, made) = send(&test, &browser, M::POST, "/api/shares", input).await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    assert_eq!(made["name"], "Best of 2026");
+    let url = made["url"].as_str().unwrap().to_owned();
+    let token = url.rsplit('/').next().unwrap().to_owned();
+    let anyone = client();
+    let get = async |path: String| anyone.get(path).send().await.unwrap();
+
+    let html = get(url.clone()).await.text().await.unwrap();
+    assert!(html.contains("<title>Best of 2026</title>"), "{html}");
+    assert!(html.contains("1 clip · 1 screenshot"), "{html}");
+    let cover = get(format!("{url}/image.jpg")).await;
+    assert_eq!(
+        cover.text().await.unwrap(),
+        format!("thumbnail of {}", id(1))
+    );
+
+    let info_url = format!("{}/api/share/{token}", test.url);
+    let text = get(info_url.clone()).await.text().await.unwrap();
+    for private in ["Ada", "Grace", &id(1).to_string(), &id(2).to_string()] {
+        assert!(!text.contains(private), "{private} in {text}");
+    }
+    let info: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(info["kind"], "collection");
+    let item = info["items"][0]["id"].as_str().unwrap().to_owned();
+    for (suffix, expected) in [
+        ("original", "original of"),
+        ("video.mp4", "playback of"),
+        ("image.jpg", "thumbnail of"),
+        ("thumb.jpg", "thumbnail of"),
+    ] {
+        let response = get(format!("{url}/{item}/{suffix}")).await;
+        assert_eq!(response.status(), StatusCode::OK, "{suffix}");
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            "private, no-store"
+        );
+        let sent = response.text().await.unwrap();
+        assert_eq!(sent, format!("{expected} {}", id(1)));
+    }
+    // The link alone is not an item, and Immich's IDs do not work as item names.
+    for path in ["original".into(), format!("{}/original", id(1))] {
+        let response = get(format!("{url}/{path}")).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+    }
+    // Nor does an item's name work with another item's link.
+    let (_, single) = share(&test, &browser, 4, Value::Null).await;
+    let single = single["url"].as_str().unwrap();
+    let response = get(format!("{single}/{item}/original")).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    // Changes to the collection show at once.
+    let member = |asset| format!("/api/collections/{best}/items/{}", id(asset));
+    call(&test, &browser, M::DELETE, &member(1), json!({})).await;
+    call(&test, &browser, M::PUT, &member(4), json!({})).await;
+    let info = body(get(info_url.clone()).await).await;
+    assert_eq!(info["items"].as_array().unwrap().len(), 2);
+    let response = get(format!("{url}/{item}/original")).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    let path = format!("/api/collections/{best}");
+    call(&test, &browser, M::DELETE, &path, json!({})).await;
+    assert_eq!(get(url).await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(get(info_url).await.status(), StatusCode::NOT_FOUND);
+    let other = collection(&test, &browser, "Other", &[1]).await;
+    let input = json!({ "collection_id": other, "expires_in_hours": 1 });
+    let (_, made) = send(&test, &browser, M::POST, "/api/shares", input).await;
+    let url = made["url"].as_str().unwrap().to_owned();
+    assert_eq!(get(url.clone()).await.status(), StatusCode::OK);
+    call(&test, &browser, M::DELETE, "/api/immich/key", json!({})).await;
+    assert_eq!(get(url).await.status(), StatusCode::NOT_FOUND);
+    test.stop().await;
+}
+
+/// Just enough of both art services: SteamGridDB knows Halo, IGDB knows Portal.
+async fn fake_art() -> String {
+    use axum::{
+        Json, Router,
+        extract::Path,
+        http::HeaderMap,
+        routing::{get, post},
+    };
+    fn bearer(headers: &HeaderMap, token: &str) -> bool {
+        headers
+            .get("authorization")
+            .is_some_and(|v| v.as_bytes() == format!("Bearer {token}").as_bytes())
+    }
+    let router = Router::new()
+        .route(
+            "/sgdb/search/autocomplete/{term}",
+            get(|headers: HeaderMap, Path(term): Path<String>| async move {
+                if !bearer(&headers, "sgdb-key") {
+                    return Err(axum::http::StatusCode::UNAUTHORIZED);
+                }
+                let found = if term == "halo" {
+                    json!([{ "id": 7, "name": "Halo" }])
+                } else {
+                    json!([])
+                };
+                Ok(Json(json!({ "success": true, "data": found })))
+            }),
+        )
+        .route(
+            "/sgdb/grids/game/7",
+            get(|| async {
+                Json(json!({ "success": true, "data": [
+                { "url": "https://art.test/full.png", "thumb": "https://art.test/halo.png" }
+            ] }))
+            }),
+        )
+        .route(
+            "/token",
+            post(|body: String| async move {
+                if body.contains("client_secret=igdb-secret") {
+                    Ok(Json(
+                        json!({ "access_token": "igdb-token", "expires_in": 3600 }),
+                    ))
+                } else {
+                    Err(axum::http::StatusCode::FORBIDDEN)
+                }
+            }),
+        )
+        .route(
+            "/igdb/games",
+            post(|headers: HeaderMap, body: String| async move {
+                if !bearer(&headers, "igdb-token") || headers["client-id"] != "igdb-id" {
+                    return Err(axum::http::StatusCode::UNAUTHORIZED);
+                }
+                Ok(Json(if body.starts_with("search \"portal\"") {
+                    json!([{ "name": "Portal", "cover": { "image_id": "co1" } }])
+                } else {
+                    json!([])
+                }))
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    url
+}
+
+#[tokio::test]
+async fn game_art_comes_from_the_sources_that_are_set_up() {
+    use reqwest::Method as M;
+    let test = TestApp::configured().await;
+    let browser = synced(&test).await;
+    let fake = fake_art().await;
+    let addresses = [
+        ("STEAMGRIDDB_API_URL", Some(format!("{fake}/sgdb"))),
+        ("IGDB_API_URL", Some(format!("{fake}/igdb"))),
+        ("IGDB_TOKEN_URL", Some(format!("{fake}/token"))),
+    ];
+    test.app.tunables.apply(&addresses, "test").await.unwrap();
+    // Nothing is looked up until credentials are given.
+    assert!(!art::fetch_next(&test.app).await.unwrap());
+
+    let (admin, _) = test.sign_in(Person::new("root", Some("admin"))).await;
+    let save = async |values: Value| {
+        let input = json!({ "values": values });
+        send(&test, &admin, M::PUT, "/api/admin/settings", input)
+            .await
+            .1
+    };
+    let refused = save(json!({ "STEAMGRIDDB_API_KEY": "wrong" })).await;
+    assert_eq!(refused["saved"], false, "{refused}");
+    let saved = save(json!({
+        "STEAMGRIDDB_API_KEY": "sgdb-key",
+        "IGDB_CLIENT_ID": "igdb-id",
+        "IGDB_CLIENT_SECRET": "igdb-secret",
+    }))
+    .await;
+    assert_eq!(saved["saved"], true, "{saved}");
+
+    // Two games, one lookup at each source a time.
+    for _ in 0..2 {
+        assert!(art::fetch_next(&test.app).await.unwrap());
+    }
+    assert!(!art::fetch_next(&test.app).await.unwrap());
+    let facets = body(test.get(&browser, "/api/library/facets").await).await;
+    assert_eq!(facets["art_sources"], json!(["steamgriddb", "igdb"]));
+    let art: Vec<(&Value, &Value)> = facets["games"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| (&g["steamgriddb"], &g["igdb"]))
+        .collect();
+    let cover = "https://images.igdb.com/igdb/image/upload/t_cover_big_2x/co1.jpg";
+    assert_eq!(
+        art,
+        [
+            (&json!("https://art.test/halo.png"), &Value::Null),
+            (&Value::Null, &json!(cover)),
+        ]
+    );
+
+    // A source that fails is given its game back, and does not hold up the other.
+    sqlx::query("DELETE FROM game_art")
+        .execute(&test.app.db)
+        .await
+        .unwrap();
+    let broken = [("STEAMGRIDDB_API_URL", Some("http://127.0.0.1:1".into()))];
+    test.app.tunables.apply(&broken, "test").await.unwrap();
+    assert!(art::fetch_next(&test.app).await.unwrap());
+    let left: Vec<(String,)> = sqlx::query_as("SELECT source FROM game_art")
+        .fetch_all(&test.app.db)
+        .await
+        .unwrap();
+    assert_eq!(left, [("igdb".to_owned(),)]);
     test.stop().await;
 }

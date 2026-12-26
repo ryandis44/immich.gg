@@ -130,6 +130,12 @@ definitions! {
         "Address used in share links, e.g. https://gg.example.com; empty uses the one you are on";
     EMBED_MAX_ORIGINAL_MB: Int, true, Some("500"), "Sharing", "Largest original to embed (MiB)",
         "Discord embeds bigger videos, and ones that are not H.264, using Immich's copy; 0 always uses the copy";
+    STEAMGRIDDB_API_KEY: Secret, false, None, "SteamGridDB", "API key",
+        "Cover art on the Games page; create a key in your preferences on steamgriddb.com";
+    IGDB_CLIENT_ID: Text, false, None, "IGDB", "Client ID",
+        "Cover art from IGDB, using an application registered at dev.twitch.tv";
+    IGDB_CLIENT_SECRET: Secret, false, None, "IGDB", "Client secret",
+        "From the same application";
     SESSION_MAX_HOURS: Int, true, Some("720"), "Sessions", "Maximum session length (hours)",
         "Sessions also end when Keycloak stops refreshing them";
 }

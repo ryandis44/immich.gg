@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { api } from './api';
+	import Curate from './Curate.svelte';
 	import { bytes, dateTime } from './format';
 	import Player from './Player.svelte';
 	import type { Filters } from './query';
@@ -13,9 +14,10 @@
 		onstep: (by: number) => void;
 		onclose: () => void;
 		onfilter: (update: Partial<Filters>) => void;
+		onchange: (id: string, title: string | null) => void;
 	}
 
-	let { id, hasPrevious, hasNext, onstep, onclose, onfilter }: Props = $props();
+	let { id, hasPrevious, hasNext, onstep, onclose, onfilter, onchange }: Props = $props();
 
 	let detail = $state<Detail | null>(null);
 	let error = $state('');
@@ -44,7 +46,7 @@
 
 	function keys(event: KeyboardEvent) {
 		// Arrows seek in the player and move within fields.
-		if ((event.target as HTMLElement).closest('video, input, select')) return;
+		if ((event.target as HTMLElement).closest('video, input, select, textarea')) return;
 		if (event.key === 'ArrowLeft' && hasPrevious) onstep(-1);
 		if (event.key === 'ArrowRight' && hasNext) onstep(1);
 	}
@@ -96,7 +98,13 @@
 				<button class="btn-primary flex-1" onclick={onclose}>Close</button>
 			</div>
 			{#if detail}
-				<p class="text-lg font-bold">{dateTime(detail.taken_at)}</p>
+				<div>
+					{#if detail.title}<h2 class="text-xl font-black">{detail.title}</h2>{/if}
+					<p class="text-lg font-bold">{dateTime(detail.taken_at)}</p>
+					{#if detail.description}
+						<p class="text-sm whitespace-pre-line text-slate-300">{detail.description}</p>
+					{/if}
+				</div>
 				<div>
 					<h3 class="mb-1 text-xs font-semibold text-slate-400 uppercase">Game</h3>
 					<div class="flex flex-wrap gap-2">
@@ -148,7 +156,17 @@
 				>
 					Download original
 				</a>
-				<SharePanel assetId={detail.id} />
+				{#key detail.id}
+					<Curate
+						{detail}
+						onchange={(update) => {
+							if (!detail) return;
+							detail = { ...detail, ...update };
+							onchange(detail.id, detail.title);
+						}}
+					/>
+				{/key}
+				<SharePanel target={{ asset_id: detail.id }} />
 			{/if}
 		</aside>
 	</div>

@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Postgres, QueryBuilder};
 use uuid::Uuid;
 
+use crate::extras::{self, Collection};
+
 pub const MAX_PAGE: i64 = 200;
 const DEFAULT_PAGE: i64 = 60;
 
@@ -16,6 +18,7 @@ pub struct Filter {
     #[serde(rename = "type")]
     pub kind: Option<Kind>,
     pub year: Option<i32>,
+    pub collection: Option<Uuid>,
     pub order: Order,
     pub cursor: Option<String>,
     pub limit: Option<i64>,
@@ -48,6 +51,8 @@ pub struct Item {
     pub thumbhash: Option<String>,
     pub version: String,
     pub games: Vec<String>,
+    /// The owner's own name for it.
+    pub title: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -60,7 +65,9 @@ const ITEM_COLUMNS: &str = r#"a.asset_id AS id, a.kind, a.width, a.height, a.dur
     to_char(a.taken_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS taken_at,
     a.thumbhash, a.version,
     ARRAY(SELECT game FROM asset_games g
-          WHERE g.user_id = a.user_id AND g.asset_id = a.asset_id ORDER BY game) AS games"#;
+          WHERE g.user_id = a.user_id AND g.asset_id = a.asset_id ORDER BY game) AS games,
+    (SELECT title FROM asset_titles t
+     WHERE t.user_id = a.user_id AND t.asset_id = a.asset_id) AS title"#;
 
 /// A cursor names the last item seen: `<taken_at>_<id>`.
 fn parse_cursor(cursor: &str) -> Option<(&str, Uuid)> {
@@ -117,6 +124,16 @@ pub async fn assets(db: &PgPool, user: Uuid, filter: &Filter) -> Result<Page, sq
             .push_bind(year)
             .push(", 1, 1, 0, 0, 0, 'UTC') + interval '1 year'");
     }
+    if let Some(collection) = filter.collection {
+        query
+            .push(
+                " AND EXISTS (SELECT 1 FROM collection_items ci
+                  JOIN collections c ON c.id = ci.collection_id
+                  WHERE c.user_id = a.user_id AND ci.asset_id = a.asset_id AND c.id = ",
+            )
+            .push_bind(collection)
+            .push(")");
+    }
     let (after, direction) = match filter.order {
         Order::Desc => ("<", "DESC"),
         Order::Asc => (">", "ASC"),
@@ -162,6 +179,9 @@ pub struct Detail {
     pub mime_type: Option<String>,
     pub size_bytes: Option<i64>,
     pub people: Vec<Named>,
+    pub description: Option<String>,
+    /// The collections that hold it.
+    pub collections: Vec<Uuid>,
 }
 
 pub async fn asset(db: &PgPool, user: Uuid, id: Uuid) -> Result<Option<Detail>, sqlx::Error> {
@@ -192,7 +212,19 @@ pub async fn asset(db: &PgPool, user: Uuid, id: Uuid) -> Result<Option<Detail>, 
     .bind(id)
     .fetch_all(db)
     .await?;
+    let (description, collections): (Option<String>, Vec<Uuid>) = sqlx::query_as(
+        "SELECT (SELECT description FROM asset_titles WHERE user_id = $1 AND asset_id = $2),
+                ARRAY(SELECT c.id FROM collection_items ci
+                      JOIN collections c ON c.id = ci.collection_id
+                      WHERE c.user_id = $1 AND ci.asset_id = $2)",
+    )
+    .bind(user)
+    .bind(id)
+    .fetch_one(db)
+    .await?;
     Ok(Some(Detail {
+        description,
+        collections,
         item,
         file_name,
         mime_type,
@@ -212,6 +244,9 @@ pub struct Game {
     /// The newest item, used as the tile picture.
     pub cover_id: Uuid,
     pub cover_version: String,
+    /// Cover art, where the source has it.
+    pub steamgriddb: Option<String>,
+    pub igdb: Option<String>,
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -229,6 +264,9 @@ pub struct Facets {
     pub games: Vec<Game>,
     pub people: Vec<PersonCount>,
     pub years: Vec<i32>,
+    pub collections: Vec<Collection>,
+    /// The cover art sources that are set up.
+    pub art_sources: Vec<&'static str>,
 }
 
 pub async fn facets(db: &PgPool, user: Uuid) -> Result<Facets, sqlx::Error> {
@@ -248,7 +286,11 @@ pub async fn facets(db: &PgPool, user: Uuid) -> Result<Facets, sqlx::Error> {
                 count(*) AS count,
                 count(*) FILTER (WHERE a.kind = 'video') AS videos,
                 (array_agg(a.asset_id ORDER BY a.taken_at DESC, a.asset_id DESC))[1] AS cover_id,
-                (array_agg(a.version ORDER BY a.taken_at DESC, a.asset_id DESC))[1] AS cover_version
+                (array_agg(a.version ORDER BY a.taken_at DESC, a.asset_id DESC))[1] AS cover_version,
+                (SELECT url FROM game_art
+                 WHERE source = 'steamgriddb' AND game = lower(g.game)) AS steamgriddb,
+                (SELECT url FROM game_art
+                 WHERE source = 'igdb' AND game = lower(g.game)) AS igdb
          FROM asset_games g JOIN assets a USING (user_id, asset_id)
          WHERE g.user_id = $1
          GROUP BY g.game ORDER BY count(*) DESC, lower(g.game)",
@@ -279,6 +321,8 @@ pub async fn facets(db: &PgPool, user: Uuid) -> Result<Facets, sqlx::Error> {
         games,
         people,
         years: years.into_iter().map(|(y,)| y).collect(),
+        collections: extras::collections(db, user).await?,
+        art_sources: Vec::new(),
     })
 }
 

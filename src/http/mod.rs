@@ -1,5 +1,6 @@
 mod auth;
 mod error;
+mod extras;
 mod library;
 mod media;
 mod setup;
@@ -46,6 +47,7 @@ pub fn router(app: AppState) -> Router {
         )
         .route("/api/admin/settings/test", post(setup::admin_test))
         .merge(library::api())
+        .merge(extras::api())
         .merge(share::api())
         .route(
             "/api/{*path}",

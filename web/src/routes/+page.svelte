@@ -50,7 +50,7 @@
 {:else if !loaded}
 	<p class="text-slate-400">Loading…</p>
 {:else if facets && facets.images + facets.videos > 0}
-	<Library {facets} />
+	<Library {facets} onchange={load} />
 {:else}
 	<section class="panel">
 		<h1 class="text-2xl font-black">

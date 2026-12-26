@@ -17,6 +17,7 @@
 	const links = $derived([
 		['/', 'Library'],
 		['/games', 'Games'],
+		['/collections', 'Collections'],
 		['/shares', 'Shared'],
 		['/account', 'Account'],
 		...(session.user?.role === 'admin' ? [['/settings', 'Settings']] : [])

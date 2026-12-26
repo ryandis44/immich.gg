@@ -3,7 +3,7 @@ import { readFilters, writeFilters } from './query';
 
 describe('library filters', () => {
 	it('round-trips through the address bar', () => {
-		const query = 'game=Halo+3&person=abc&type=video&year=2026&order=asc';
+		const query = 'game=Halo+3&person=abc&type=video&year=2026&collection=c1&order=asc';
 		expect(writeFilters(readFilters(new URLSearchParams(query))).toString()).toBe(query);
 	});
 

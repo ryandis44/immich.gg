@@ -184,13 +184,12 @@ async fn sync_account(app: &App, claim: &Claim) -> Result<usize> {
         .collect();
 
     let assets = immich.album_assets(&albums).await?;
-    let ids: Vec<Uuid> = assets.iter().map(|a| a.id).collect();
-    let games = if ids.is_empty() {
+    let games = if assets.is_empty() {
         Vec::new()
     } else {
         games(
             &immich.tags().await?,
-            &immich.tags_for(&ids).await?,
+            &immich.tags_for(&assets).await?,
             &tunables.string(keys::GAME_TAG_ROOT),
         )
     };

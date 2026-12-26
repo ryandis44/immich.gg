@@ -14,7 +14,7 @@ use uuid::Uuid;
 use super::{ApiError, CurrentUser, Origin, media};
 use crate::{
     AppState, embed,
-    shares::{self, Share, Shared},
+    shares::{self, Share, Shared, Target},
     tunables::keys,
     video,
 };
@@ -38,6 +38,12 @@ pub fn public() -> Router<AppState> {
         .route("/s/{token}/original.mp4", get(original))
         .route("/s/{token}/video.mp4", get(compatible))
         .route("/s/{token}/image.jpg", get(image))
+        // The same for one item of a shared collection.
+        .route("/s/{token}/{item}/original", get(original))
+        .route("/s/{token}/{item}/original.mp4", get(original))
+        .route("/s/{token}/{item}/video.mp4", get(compatible))
+        .route("/s/{token}/{item}/image.jpg", get(image))
+        .route("/s/{token}/{item}/thumb.jpg", get(thumbnail))
 }
 
 /// Links use the public URL if one is set, so that they work when created on a LAN hostname.
@@ -66,6 +72,15 @@ fn linked(app: &AppState, origin: &Origin, share: Share) -> Linked {
 #[derive(Deserialize)]
 struct ListQuery {
     asset_id: Option<Uuid>,
+    collection_id: Option<Uuid>,
+}
+
+fn target(asset: Option<Uuid>, collection: Option<Uuid>) -> Option<Target> {
+    match (asset, collection) {
+        (Some(id), None) => Some(Target::Asset(id)),
+        (None, Some(id)) => Some(Target::Collection(id)),
+        _ => None,
+    }
 }
 
 async fn list(
@@ -74,7 +89,8 @@ async fn list(
     origin: Origin,
     Query(query): Query<ListQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let shares: Vec<Linked> = shares::list(&app, user.user_id, query.asset_id)
+    let only = target(query.asset_id, query.collection_id);
+    let shares: Vec<Linked> = shares::list(&app, user.user_id, only)
         .await?
         .into_iter()
         .map(|share| linked(&app, &origin, share))
@@ -84,7 +100,8 @@ async fn list(
 
 #[derive(Deserialize)]
 struct NewShare {
-    asset_id: Uuid,
+    asset_id: Option<Uuid>,
+    collection_id: Option<Uuid>,
     /// `null` never expires; it has to be said, not left out.
     #[serde(deserialize_with = "Option::deserialize")]
     expires_in_hours: Option<i64>,
@@ -102,11 +119,16 @@ async fn create(
     {
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "invalid expiry"));
     }
-    let share = shares::create(&app, user.user_id, input.asset_id, input.expires_in_hours)
+    let target = target(input.asset_id, input.collection_id).ok_or_else(|| {
+        ApiError::new(StatusCode::BAD_REQUEST, "share one item or one collection")
+    })?;
+    let share = shares::create(&app, user.user_id, target, input.expires_in_hours)
         .await?
         .ok_or_else(media::not_found)?;
     // Found out now, so that whoever unfurls the link does not have to wait.
-    video::format(&app, user.user_id, input.asset_id).await?;
+    if let Target::Asset(asset) = target {
+        video::format(&app, user.user_id, asset).await?;
+    }
     Ok((StatusCode::CREATED, Json(linked(&app, &origin, share))).into_response())
 }
 
@@ -122,20 +144,30 @@ async fn revoke(
     }
 }
 
-async fn resolve(app: &AppState, token: &str) -> Result<Shared, ApiError> {
-    shares::resolve(app, token)
-        .await?
-        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "this link does not work any more"))
+fn gone() -> ApiError {
+    ApiError::new(StatusCode::NOT_FOUND, "this link does not work any more")
 }
 
-async fn info(
-    State(app): State<AppState>,
-    Path(token): Path<String>,
-) -> Result<Json<Value>, ApiError> {
-    let shared = resolve(&app, &token).await?;
-    Ok(Json(json!({
+/// The token, and for a shared collection which of its items.
+#[derive(Deserialize)]
+struct Link {
+    token: String,
+    item: Option<Uuid>,
+}
+
+async fn resolve(app: &AppState, link: &Link) -> Result<Shared, ApiError> {
+    shares::resolve(app, &link.token, link.item)
+        .await?
+        .ok_or_else(gone)
+}
+
+/// What a visitor is told about an item.
+fn public_item(shared: &Shared) -> Value {
+    json!({
+        "id": shared.public_id,
         "kind": shared.kind,
-        "title": embed::title(&shared),
+        "title": embed::title(shared),
+        "description": shared.description,
         "width": shared.width,
         "height": shared.height,
         "duration_ms": shared.duration_ms,
@@ -144,6 +176,24 @@ async fn info(
         "taken_at": shared.taken_at,
         "expires_at": shared.expires_at,
         "games": shared.games,
+    })
+}
+
+async fn info(
+    State(app): State<AppState>,
+    Path(token): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    if let Some(shared) = shares::resolve(&app, &token, None).await? {
+        return Ok(Json(public_item(&shared)));
+    }
+    let (collection, items) = shares::resolve_collection(&app, &token)
+        .await?
+        .ok_or_else(gone)?;
+    Ok(Json(json!({
+        "kind": "collection",
+        "title": collection.name,
+        "expires_at": collection.expires_at,
+        "items": items.iter().map(public_item).collect::<Vec<_>>(),
     })))
 }
 
@@ -154,10 +204,10 @@ async fn page(
     Path(token): Path<String>,
 ) -> Result<Response, ApiError> {
     let shell = tokio::fs::read_to_string(app.config.static_dir.join("index.html")).await?;
-    let (status, html) = match shares::resolve(&app, &token).await? {
-        // Embeds must point at the address the visitor (or Discord) actually used.
+    // Embeds must point at the address the visitor (or Discord) actually used.
+    let url = format!("{}/s/{token}", origin.url());
+    let (status, html) = match shares::resolve(&app, &token, None).await? {
         Some(shared) => {
-            let url = format!("{}/s/{token}", origin.url());
             let format = video::format(&app, shared.owner, shared.asset_id).await?;
             let limit = app
                 .tunables
@@ -167,7 +217,13 @@ async fn page(
             let source = embed::source(&shared, format, limit);
             (StatusCode::OK, embed::page(&shell, &shared, &url, source))
         }
-        None => (StatusCode::NOT_FOUND, shell),
+        None => match shares::resolve_collection(&app, &token).await? {
+            Some((collection, items)) => (
+                StatusCode::OK,
+                embed::collection_page(&shell, &collection.name, &items, &url),
+            ),
+            None => (StatusCode::NOT_FOUND, shell),
+        },
     };
     let mut response = (status, Html(html)).into_response();
     response
@@ -201,12 +257,12 @@ struct Download {
 
 async fn original(
     State(app): State<AppState>,
-    Path(token): Path<String>,
+    Path(link): Path<Link>,
     Query(query): Query<Download>,
     method: Method,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let shared = resolve(&app, &token).await?;
+    let shared = resolve(&app, &link).await?;
     // The camera's file name stays private; the download gets a descriptive one.
     let extension = shared
         .file_name
@@ -231,11 +287,11 @@ async fn original(
 
 async fn compatible(
     State(app): State<AppState>,
-    Path(token): Path<String>,
+    Path(link): Path<Link>,
     method: Method,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let shared = resolve(&app, &token).await?;
+    let shared = resolve(&app, &link).await?;
     if shared.kind != "video" {
         return Err(media::not_found());
     }
@@ -250,12 +306,38 @@ async fn compatible(
     .await
 }
 
+/// The picture of an item; for a collection link itself, its newest item's.
 async fn image(
     State(app): State<AppState>,
-    Path(token): Path<String>,
+    Path(link): Path<Link>,
     method: Method,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let shared = resolve(&app, &token).await?;
+    let shared = match shares::resolve(&app, &link.token, link.item).await? {
+        Some(shared) => shared,
+        None if link.item.is_none() => shares::resolve_collection(&app, &link.token)
+            .await?
+            .and_then(|(_, items)| items.into_iter().next())
+            .ok_or_else(gone)?,
+        None => return Err(gone()),
+    };
     send(&app, &shared, media::File::Preview, &method, &headers, None).await
+}
+
+async fn thumbnail(
+    State(app): State<AppState>,
+    Path(link): Path<Link>,
+    method: Method,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let shared = resolve(&app, &link).await?;
+    send(
+        &app,
+        &shared,
+        media::File::Thumbnail,
+        &method,
+        &headers,
+        None,
+    )
+    .await
 }

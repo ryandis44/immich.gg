@@ -19,5 +19,12 @@
 	class="block size-full bg-line bg-cover bg-center"
 	style:background-image={blur ? `url(${blur})` : undefined}
 >
-	<img class="size-full object-cover" {src} alt="" loading="lazy" decoding="async" />
+	<img
+		class="size-full object-cover"
+		{src}
+		alt=""
+		loading="lazy"
+		decoding="async"
+		referrerpolicy="no-referrer"
+	/>
 </span>
