@@ -19,7 +19,8 @@ export default defineConfig({
 					'default-src': ['self'],
 					'script-src': ['self'],
 					'style-src': ['self', 'unsafe-inline'],
-					'img-src': ['self', 'data:'],
+					// The last two serve the cover art on the Games page (src/art.rs).
+					'img-src': ['self', 'data:', 'https://cdn2.steamgriddb.com', 'https://images.igdb.com'],
 					'object-src': ['none'],
 					'base-uri': ['self'],
 					'form-action': ['self']

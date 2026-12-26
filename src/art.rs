@@ -420,6 +420,14 @@ mod tests {
     }
 
     #[test]
+    fn the_pages_may_load_the_covers() {
+        let policy = include_str!("../web/vite.config.ts");
+        for host in ["cdn2.steamgriddb.com", "images.igdb.com"] {
+            assert!(policy.contains(&format!("'https://{host}'")), "{host}");
+        }
+    }
+
+    #[test]
     fn searches_drop_notes_and_years() {
         assert_eq!(
             terms("Neverness to Everness (NTE)"),
