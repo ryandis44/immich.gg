@@ -107,7 +107,7 @@ services:
 
   keycloak:
     profiles: [keycloak]
-    image: quay.io/keycloak/keycloak:26.8.3
+    image: quay.io/keycloak/keycloak:26.8.4-2
     restart: unless-stopped
     # Development mode: plain HTTP, for trying immich.gg out. Not for production.
     command: ["start-dev", "--import-realm"]
