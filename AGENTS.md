@@ -15,12 +15,19 @@ Rust (Axum, sqlx) backend in `src/`, SvelteKit 3 single-page app in `web/`, Comp
 - Use the existing Compose project in `deploy/compose` (and its `.env`); do not create another one.
 - Anything from Immich is per user: scope every library query by `user_id`.
 
+## Public links
+
+- `/s/*` and `/api/share/*` are the only unauthenticated reads. Never add people, file names or
+  owner details to what they return, and keep tokens out of logs.
+- Whether a browser can play a file is decided by trying it, never from a list of formats.
+
 ## Immich API notes (4.0)
 
 - Page searches with `filter` and `nextCursor`. The legacy `albumIds` parameters page with
   `nextPage`, so following only `nextCursor` silently stops at one page.
 - `filter` searches also return trashed assets; skip them.
 - Tags for many assets: `POST /tags/assets/search`. No endpoint reports video codecs.
+- A range that starts past the end of a file is answered with 404, not 416.
 
 ## Development on Windows
 
@@ -34,6 +41,8 @@ Without Docker, user-space PostgreSQL 18 and Valkey are in `~/.local/opt/devdb`:
 ~/.local/opt/devdb/start.sh   # PostgreSQL on 55432, Valkey on 56379
 TEST_DB_PORT=55432 TEST_VALKEY_PORT=56379 cargo test
 ```
+
+On Windows, keep shell commands under about 8 KB, and convert files written by editor tools to LF.
 
 ## Checks before finishing
 

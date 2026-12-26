@@ -486,3 +486,318 @@ async fn unlinking_removes_everything_synced() {
     assert_eq!(status, StatusCode::CONFLICT);
     test.stop().await;
 }
+
+async fn share(test: &TestApp, browser: &Client, asset: u128, hours: Value) -> (StatusCode, Value) {
+    let input = json!({ "asset_id": id(asset), "expires_in_hours": hours });
+    send(test, browser, reqwest::Method::POST, "/api/shares", input).await
+}
+
+#[tokio::test]
+async fn originals_stream_in_ranges_and_download_under_their_name() {
+    let test = TestApp::configured().await;
+    let browser = synced(&test).await;
+    let original = format!("{}/api/library/assets/{}/original", test.url, id(1));
+
+    let part = browser
+        .get(&original)
+        .header(header::RANGE, "bytes=0-7")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(part.status(), StatusCode::PARTIAL_CONTENT);
+    assert!(
+        part.headers()[header::CONTENT_RANGE]
+            .to_str()
+            .unwrap()
+            .starts_with("bytes 0-7/")
+    );
+    // MOV is served as MP4 so that browsers will try it.
+    assert_eq!(part.headers()[header::CONTENT_TYPE], "video/mp4");
+    assert_eq!(
+        part.headers()[header::CACHE_CONTROL],
+        "private, max-age=300"
+    );
+    assert_eq!(part.text().await.unwrap(), "original");
+
+    let saved = browser
+        .get(format!("{original}?download=true"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(saved.headers()[header::CONTENT_TYPE], "video/quicktime");
+    assert_eq!(
+        saved.headers()[header::CONTENT_DISPOSITION],
+        format!("attachment; filename*=UTF-8''{}.mp4", id(1)).as_str()
+    );
+
+    let head = browser.head(&original).send().await.unwrap();
+    assert_eq!(head.status(), StatusCode::OK);
+    assert_eq!(head.headers()[header::ACCEPT_RANGES], "bytes");
+
+    let copy = test
+        .get(&browser, &format!("/api/library/assets/{}/video", id(1)))
+        .await;
+    assert_eq!(copy.text().await.unwrap(), format!("playback of {}", id(1)));
+    let outside = format!("/api/library/assets/{}/original", id(6));
+    assert_eq!(
+        test.get(&browser, &outside).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        client().get(&original).send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    test.stop().await;
+}
+
+#[tokio::test]
+async fn a_share_link_opens_one_item_to_anyone() {
+    let test = TestApp::configured().await;
+    let browser = synced(&test).await;
+
+    let (status, made) = share(&test, &browser, 1, json!(24)).await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    let url = made["url"].as_str().unwrap().to_owned();
+    let token = url
+        .strip_prefix(&format!("{}/s/", test.url))
+        .unwrap()
+        .to_owned();
+    assert!(made["expires_at"].is_string());
+    let (digest, sealed): (String, String) =
+        sqlx::query_as("SELECT token_digest, token FROM shares")
+            .fetch_one(&test.app.db)
+            .await
+            .unwrap();
+    assert!(!digest.contains(&token) && sealed.starts_with("enc:v1:"));
+
+    let anyone = client();
+    let page = anyone.get(&url).send().await.unwrap();
+    assert_eq!(page.status(), StatusCode::OK);
+    assert_eq!(page.headers()[header::CACHE_CONTROL], "no-store");
+    let html = page.text().await.unwrap();
+    assert!(html.contains("<title>Halo clip</title>"), "{html}");
+    assert!(html.contains(&format!(r#"property="og:video" content="{url}/video.mp4""#)));
+
+    let info = test
+        .get(&anyone, &format!("/api/share/{token}"))
+        .await
+        .text()
+        .await
+        .unwrap();
+    // Names of people and files are not published.
+    for private in ["Ada", &id(1).to_string(), "Fake Immich User"] {
+        assert!(!info.contains(private), "{private} in {info}");
+    }
+    for (suffix, body) in [
+        ("original", format!("original of {}", id(1))),
+        ("video.mp4", format!("playback of {}", id(1))),
+        ("image.jpg", format!("thumbnail of {}", id(1))),
+    ] {
+        let response = anyone.get(format!("{url}/{suffix}")).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{suffix}");
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            "private, no-store"
+        );
+        assert_eq!(response.text().await.unwrap(), body);
+    }
+    let saved = anyone
+        .get(format!("{url}/original?download=true"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        saved.headers()[header::CONTENT_DISPOSITION],
+        "attachment; filename*=UTF-8''Halo%20clip%202026-03-01.mp4"
+    );
+
+    // Nobody else can see or revoke the owner's links.
+    let (other, _) = test.sign_in(Person::new("uma", Some("admin"))).await;
+    assert_eq!(
+        body(test.get(&other, "/api/shares").await).await["shares"],
+        json!([])
+    );
+    let path = format!("/api/shares/{}", made["id"].as_str().unwrap());
+    let (status, _) = send(&test, &other, reqwest::Method::DELETE, &path, json!({})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        anyone.get(&url).send().await.unwrap().status(),
+        StatusCode::OK
+    );
+
+    let (status, _) = send(&test, &browser, reqwest::Method::DELETE, &path, json!({})).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    for suffix in ["", "/original", "/video.mp4", "/image.jpg"] {
+        let response = anyone.get(format!("{url}{suffix}")).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{suffix}");
+    }
+    test.stop().await;
+}
+
+#[tokio::test]
+async fn links_stop_when_they_expire_or_the_item_leaves() {
+    let test = TestApp::configured().await;
+    let browser = synced(&test).await;
+    let status_of = async |url: &str| client().get(url).send().await.unwrap().status();
+
+    assert_eq!(
+        share(&test, &browser, 6, Value::Null).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        share(&test, &browser, 1, json!(0)).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let (status, _) = send(
+        &test,
+        &browser,
+        reqwest::Method::POST,
+        "/api/shares",
+        json!({ "asset_id": id(1) }),
+    )
+    .await;
+    assert!(status.is_client_error(), "an expiry has to be chosen");
+
+    let (_, forever) = share(&test, &browser, 2, Value::Null).await;
+    assert_eq!(forever["expires_at"], Value::Null);
+    let (_, brief) = share(&test, &browser, 1, json!(1)).await;
+    let brief = brief["url"].as_str().unwrap();
+    sqlx::query(
+        "UPDATE shares SET expires_at = now() - interval '1 second' WHERE expires_at IS NOT NULL",
+    )
+    .execute(&test.app.db)
+    .await
+    .unwrap();
+    assert_eq!(status_of(brief).await, StatusCode::NOT_FOUND);
+
+    // Taken out of the album: the link goes quiet, and returns if the item does.
+    let forever = forever["url"].as_str().unwrap();
+    let resync = async |members: Vec<Uuid>| {
+        test.fake.library.lock().unwrap().albums[0].2 = members;
+        sqlx::query("UPDATE immich_accounts SET sync_requested_at = now()")
+            .execute(&test.app.db)
+            .await
+            .unwrap();
+        assert!(sync::sync_next(&test.app).await.unwrap());
+    };
+    resync(vec![id(1)]).await;
+    assert_eq!(status_of(forever).await, StatusCode::NOT_FOUND);
+    let listed = body(test.get(&browser, "/api/shares").await).await;
+    let states: Vec<(bool, bool)> = listed["shares"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            (
+                s["expired"].as_bool().unwrap(),
+                s["unavailable"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(states, [(true, false), (false, true)]);
+    resync(vec![id(1), id(2)]).await;
+    assert_eq!(status_of(forever).await, StatusCode::OK);
+
+    // A public URL set by the administrator is used in links.
+    test.app
+        .tunables
+        .apply(
+            &[("PUBLIC_URL", Some("https://clips.example.com".into()))],
+            "test",
+        )
+        .await
+        .unwrap();
+    let (_, public) = share(&test, &browser, 1, Value::Null).await;
+    assert!(
+        public["url"]
+            .as_str()
+            .unwrap()
+            .starts_with("https://clips.example.com/s/")
+    );
+
+    send(
+        &test,
+        &browser,
+        reqwest::Method::DELETE,
+        "/api/immich/key",
+        json!({}),
+    )
+    .await;
+    assert_eq!(status_of(forever).await, StatusCode::NOT_FOUND);
+    test.stop().await;
+}
+
+#[tokio::test]
+async fn discord_gets_the_original_only_when_it_can_play_it() {
+    const H264: &[u8] = include_bytes!("../web/e2e/fixtures/clip.mp4");
+    const HEVC: &[u8] = include_bytes!("../web/e2e/fixtures/clip-hevc.mp4");
+    let test = TestApp::configured().await;
+    let browser = synced(&test).await;
+    test.fake.library.lock().unwrap().files = [
+        (id(1), (H264.to_vec(), b"copy".to_vec())),
+        (id(4), (HEVC.to_vec(), H264.to_vec())),
+    ]
+    .into();
+
+    let embedded = async |asset: u128| {
+        let (_, made) = share(&test, &browser, asset, Value::Null).await;
+        let url = made["url"].as_str().unwrap().to_owned();
+        let html = client()
+            .get(&url)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        let tag = r#"<meta property="og:video" content=""#;
+        let video = html.split(tag).nth(1).unwrap().split('"').next().unwrap();
+        video.strip_prefix(&url).unwrap().to_owned()
+    };
+    assert_eq!(embedded(1).await, "/original.mp4");
+    assert_eq!(embedded(4).await, "/video.mp4");
+    let stored: Vec<(bool, i64)> =
+        sqlx::query_as("SELECT h264, copy_bytes FROM assets WHERE h264 IS NOT NULL ORDER BY h264")
+            .fetch_all(&test.app.db)
+            .await
+            .unwrap();
+    assert_eq!(stored, [(false, H264.len() as i64), (true, 4)]);
+
+    // Not an MP4 at all: its first bytes read as a box far larger than the file.
+    let avi = b"RIFF   AVI LIST and more".to_vec();
+    test.fake
+        .library
+        .lock()
+        .unwrap()
+        .files
+        .insert(id(1), (avi, b"copy".to_vec()));
+    sqlx::query("UPDATE assets SET h264 = NULL")
+        .execute(&test.app.db)
+        .await
+        .unwrap();
+    assert_eq!(embedded(1).await, "/video.mp4");
+    let (known,): (Option<bool>,) = sqlx::query_as("SELECT h264 FROM assets WHERE asset_id = $1")
+        .bind(id(1))
+        .fetch_one(&test.app.db)
+        .await
+        .unwrap();
+    assert_eq!(known, Some(false));
+    test.fake
+        .library
+        .lock()
+        .unwrap()
+        .files
+        .insert(id(1), (H264.to_vec(), b"copy".to_vec()));
+    sqlx::query("UPDATE assets SET h264 = NULL")
+        .execute(&test.app.db)
+        .await
+        .unwrap();
+
+    test.app
+        .tunables
+        .apply(&[("EMBED_MAX_ORIGINAL_MB", Some("0".into()))], "test")
+        .await
+        .unwrap();
+    assert_eq!(embedded(1).await, "/video.mp4");
+    test.stop().await;
+}

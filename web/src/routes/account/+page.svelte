@@ -73,7 +73,11 @@
 
 	const unlink = () =>
 		attempt(async () => {
-			if (!confirm('Unlink the key? Your synced library is removed; Immich is not touched.'))
+			if (
+				!confirm(
+					'Unlink the key? Your synced library and share links are removed; Immich is not touched.'
+				)
+			)
 				return;
 			await api('/api/immich/key', { method: 'DELETE' });
 			checked = null;

@@ -1,16 +1,20 @@
 pub mod accounts;
 pub mod config;
 pub mod crypto;
+pub mod embed;
 pub mod http;
 pub mod immich;
 pub mod library;
+pub mod mp4;
 pub mod oidc;
 pub mod session;
 pub mod settings;
+pub mod shares;
 pub mod sync;
 pub mod telemetry;
 pub mod tunables;
 pub mod valkey;
+pub mod video;
 
 use std::{
     sync::Arc,
@@ -38,6 +42,8 @@ pub struct App {
     pub valkey: valkey::Valkey,
     pub oidc: oidc::Oidc,
     pub http: reqwest::Client,
+    /// For streaming video: no overall deadline, only one on silence.
+    pub media: reqwest::Client,
     /// Wakes the sync worker when something was requested on this instance.
     pub sync_wake: tokio::sync::Notify,
 }
@@ -69,7 +75,14 @@ impl App {
             .timeout(Duration::from_secs(15))
             .build()?;
 
+        let media = reqwest::Client::builder()
+            .user_agent(concat!("immich.gg/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(Duration::from_secs(5))
+            .read_timeout(Duration::from_secs(60))
+            .build()?;
+
         Ok(Arc::new(Self {
+            media,
             oidc: oidc::Oidc::new(http.clone()),
             valkey: valkey::Valkey::default(),
             config,

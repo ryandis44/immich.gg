@@ -310,7 +310,8 @@ impl TestDatabase {
 pub fn config(database: &str, extra: &[(&str, &str)]) -> Config {
     let static_dir = std::env::temp_dir().join("igg-test-static");
     std::fs::create_dir_all(static_dir.join("_app/immutable")).unwrap();
-    std::fs::write(static_dir.join("index.html"), "<!doctype html>app shell").unwrap();
+    let shell = "<!doctype html><head></head><body>app shell</body>";
+    std::fs::write(static_dir.join("index.html"), shell).unwrap();
     std::fs::write(static_dir.join("_app/immutable/a.js"), "export {}").unwrap();
 
     let mut vars: HashMap<String, String> = [

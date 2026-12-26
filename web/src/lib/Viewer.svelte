@@ -1,7 +1,9 @@
 <script lang="ts">
 	import { api } from './api';
-	import { bytes, dateTime, duration } from './format';
+	import { bytes, dateTime } from './format';
+	import Player from './Player.svelte';
 	import type { Filters } from './query';
+	import SharePanel from './SharePanel.svelte';
 	import { thumbnailUrl, type Detail } from './types';
 
 	interface Props {
@@ -36,9 +38,13 @@
 	/** `showModal` traps focus and closes on Escape. */
 	function modal(node: HTMLDialogElement) {
 		node.showModal();
+		// Focus the dialog, not the player, so arrows step through items until the player is used.
+		node.focus();
 	}
 
 	function keys(event: KeyboardEvent) {
+		// Arrows seek in the player and move within fields.
+		if ((event.target as HTMLElement).closest('video, input, select')) return;
 		if (event.key === 'ArrowLeft' && hasPrevious) onstep(-1);
 		if (event.key === 'ArrowRight' && hasNext) onstep(1);
 	}
@@ -49,6 +55,7 @@
 <dialog
 	class="m-0 h-dvh max-h-none w-screen max-w-none bg-ink p-0 text-slate-100"
 	aria-label="Viewer"
+	tabindex="-1"
 	{@attach modal}
 	oncancel={(event) => {
 		event.preventDefault();
@@ -56,18 +63,23 @@
 	}}
 >
 	<div class="flex h-full flex-col overflow-y-auto lg:flex-row lg:overflow-hidden">
-		<div class="relative flex min-h-[45dvh] flex-1 items-center justify-center bg-black">
-			{#if detail}
+		<div
+			class="relative flex h-[55dvh] shrink-0 items-center justify-center bg-black lg:h-auto lg:flex-1"
+		>
+			{#if detail?.kind === 'video'}
+				{#key detail.id}
+					<Player
+						original={`/api/library/assets/${detail.id}/original`}
+						compatible={`/api/library/assets/${detail.id}/video`}
+						poster={thumbnailUrl(detail.id, detail.version, 'preview')}
+					/>
+				{/key}
+			{:else if detail}
 				<img
-					class="max-h-[70dvh] max-w-full object-contain lg:max-h-dvh"
+					class="max-h-full max-w-full object-contain"
 					src={thumbnailUrl(detail.id, detail.version, 'preview')}
 					alt={detail.file_name}
 				/>
-				{#if detail.kind === 'video'}
-					<p class="absolute bottom-3 rounded-lg bg-black/80 px-3 py-1 text-sm">
-						▶ {duration(detail.duration_ms ?? 0)} · playback arrives in the next phase
-					</p>
-				{/if}
 			{:else if error}
 				<p class="text-rose-400" role="alert">{error}</p>
 			{:else}
@@ -129,6 +141,14 @@
 					<dt class="text-slate-400">File</dt>
 					<dd class="break-all">{detail.file_name}</dd>
 				</dl>
+				<a
+					class="btn-quiet"
+					href={`/api/library/assets/${detail.id}/original?download=true`}
+					download
+				>
+					Download original
+				</a>
+				<SharePanel assetId={detail.id} />
 			{/if}
 		</aside>
 	</div>

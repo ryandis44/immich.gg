@@ -1,7 +1,9 @@
 mod auth;
 mod error;
 mod library;
+mod media;
 mod setup;
+mod share;
 
 use std::{net::SocketAddr, time::Instant};
 
@@ -44,6 +46,7 @@ pub fn router(app: AppState) -> Router {
         )
         .route("/api/admin/settings/test", post(setup::admin_test))
         .merge(library::api())
+        .merge(share::api())
         .route(
             "/api/{*path}",
             any(|| async { ApiError::new(StatusCode::NOT_FOUND, "not found") }),
@@ -65,15 +68,27 @@ pub fn router(app: AppState) -> Router {
         .route("/readyz", get(ready))
         .merge(api)
         .merge(library::media())
+        .merge(share::public())
         .fallback_service(spa)
         .layer(middleware::from_fn_with_state(app.clone(), same_origin))
         .layer(middleware::from_fn(response_headers))
         .layer(middleware::from_fn(measure))
         .layer(TraceLayer::new_for_http().make_span_with(|request: &Request| {
             // The query string is left out: it carries authorization codes.
-            tracing::info_span!("request", method = %request.method(), path = request.uri().path())
+            tracing::info_span!("request", method = %request.method(), path = %redact(request.uri().path()))
         }))
         .with_state(app)
+}
+
+/// Share tokens are credentials, so they are left out of logs.
+fn redact(path: &str) -> std::borrow::Cow<'_, str> {
+    for prefix in ["/s/", "/api/share/"] {
+        if let Some(rest) = path.strip_prefix(prefix) {
+            let tail = rest.find('/').map_or("", |at| &rest[at..]);
+            return format!("{prefix}…{tail}").into();
+        }
+    }
+    path.into()
 }
 
 /// Served on its own port so that it is never exposed through the reverse proxy.
@@ -269,6 +284,14 @@ mod tests {
             Origin::from_headers(&h, false).unwrap().url(),
             "http://immichgg:8080"
         );
+    }
+
+    #[test]
+    fn share_tokens_are_not_logged() {
+        assert_eq!(redact("/s/secret"), "/s/…");
+        assert_eq!(redact("/s/secret/video.mp4"), "/s/…/video.mp4");
+        assert_eq!(redact("/api/share/secret"), "/api/share/…");
+        assert_eq!(redact("/settings"), "/settings");
     }
 
     #[test]

@@ -250,9 +250,23 @@ impl<'a> Immich<'a> {
         Ok(tagged)
     }
 
-    /// The raw response for an image, to be streamed on to the browser.
-    pub async fn media(&self, path: &str) -> Result<Response, Error> {
-        self.send(self.request(Method::GET, path)).await
+    /// The raw response for a file, to be streamed on to the browser. Partial content and
+    /// "range not satisfiable" are answers for the browser, not failures.
+    pub async fn stream(
+        &self,
+        method: Method,
+        path: &str,
+        headers: header::HeaderMap,
+    ) -> Result<Response, Error> {
+        let request = self.request(method, path).headers(headers);
+        let response = request.send().await.context("cannot reach Immich")?;
+        match response.status() {
+            status if status.is_success() => Ok(response),
+            StatusCode::RANGE_NOT_SATISFIABLE => Ok(response),
+            StatusCode::UNAUTHORIZED => Err(Error::Unauthorized),
+            StatusCode::FORBIDDEN => Err(Error::Forbidden(path.to_owned())),
+            status => Err(Error::Other(anyhow!("Immich answered {status} for {path}"))),
+        }
     }
 
     /// Calls something that needs one permission. `Ok(None)` means it could not be tried.

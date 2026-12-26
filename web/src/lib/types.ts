@@ -62,3 +62,28 @@ export interface Facets {
 
 export const thumbnailUrl = (id: string, version: string, size = 'thumbnail') =>
 	`/api/library/assets/${id}/thumbnail?size=${size}&v=${encodeURIComponent(version)}`;
+
+export interface Share {
+	id: string;
+	asset_id: string;
+	url: string;
+	expires_at: string | null;
+	created_at: string;
+	expired: boolean;
+	unavailable: boolean;
+	version: string | null;
+	games: string[];
+}
+
+export interface SharedItem {
+	kind: 'image' | 'video';
+	title: string;
+	width: number | null;
+	height: number | null;
+	duration_ms: number | null;
+	size_bytes: number | null;
+	mime_type: string | null;
+	taken_at: string;
+	expires_at: string | null;
+	games: string[];
+}

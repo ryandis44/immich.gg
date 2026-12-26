@@ -2,22 +2,19 @@
 
 use axum::{
     Json, Router,
-    body::Body,
     extract::{Path, Query, State},
-    http::{HeaderValue, StatusCode, header},
-    response::{IntoResponse, Response},
+    http::{HeaderMap, Method, StatusCode},
+    response::Response,
     routing::{get, post, put},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{ApiError, CurrentUser};
+use super::{ApiError, CurrentUser, media};
 use crate::{
     AppState, accounts,
-    immich::Immich,
     library::{self, Filter},
-    tunables::keys,
 };
 
 /// JSON endpoints; the caller marks them uncacheable.
@@ -38,6 +35,8 @@ pub fn media() -> Router<AppState> {
     Router::new()
         .route("/api/library/assets/{id}/thumbnail", get(thumbnail))
         .route("/api/library/people/{id}/thumbnail", get(person_thumbnail))
+        .route("/api/library/assets/{id}/original", get(original))
+        .route("/api/library/assets/{id}/video", get(video))
 }
 
 async fn account(
@@ -132,17 +131,13 @@ async fn assets(
     Ok(Json(library::assets(&app.db, user.user_id, &filter).await?))
 }
 
-fn not_found() -> ApiError {
-    ApiError::new(StatusCode::NOT_FOUND, "not found")
-}
-
 async fn asset(
     State(app): State<AppState>,
     CurrentUser(user): CurrentUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<library::Detail>, ApiError> {
     let detail = library::asset(&app.db, user.user_id, id).await?;
-    detail.map(Json).ok_or_else(not_found)
+    detail.map(Json).ok_or_else(media::not_found)
 }
 
 #[derive(Deserialize)]
@@ -161,66 +156,105 @@ enum Size {
     Preview,
 }
 
-/// Streams a picture from Immich with the viewer's own key.
-async fn proxy(
-    app: &AppState,
-    user: Uuid,
-    path: &str,
-    cache: &'static str,
-) -> Result<Response, ApiError> {
-    let key = accounts::api_key(app, user).await?;
-    let base = app.tunables.snapshot().string(keys::IMMICH_URL);
-    let upstream = Immich::new(&app.http, &base, &key).media(path).await?;
-    let content_type = upstream.headers().get(header::CONTENT_TYPE).cloned();
-    let length = upstream.headers().get(header::CONTENT_LENGTH).cloned();
-    let mut response = Body::from_stream(upstream.bytes_stream()).into_response();
-    let headers = response.headers_mut();
-    if let Some(value) = content_type {
-        headers.insert(header::CONTENT_TYPE, value);
-    }
-    if let Some(value) = length {
-        headers.insert(header::CONTENT_LENGTH, value);
-    }
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
-    Ok(response)
-}
+/// `private`: shared caches such as Cloudflare must never keep someone's pictures.
+const PRIVATE: &str = "private, max-age=300";
 
 async fn thumbnail(
     State(app): State<AppState>,
     CurrentUser(user): CurrentUser,
     Path(id): Path<Uuid>,
     Query(query): Query<ThumbnailQuery>,
+    method: Method,
+    headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     if !library::contains(&app.db, user.user_id, id).await? {
-        return Err(not_found());
+        return Err(media::not_found());
     }
-    let size = match query.size {
-        Size::Thumbnail => "thumbnail",
-        Size::Preview => "preview",
+    let file = match query.size {
+        Size::Thumbnail => media::File::Thumbnail,
+        Size::Preview => media::File::Preview,
     };
-    // `private`: shared caches such as Cloudflare must never keep someone's pictures.
-    let cache = if query.v.is_some() {
-        "private, max-age=31536000, immutable"
-    } else {
-        "private, max-age=300"
+    let request = media::Request {
+        method: &method,
+        headers: &headers,
+        cache: if query.v.is_some() {
+            "private, max-age=31536000, immutable"
+        } else {
+            PRIVATE
+        },
+        download: None,
     };
-    proxy(
-        &app,
-        user.user_id,
-        &format!("assets/{id}/thumbnail?size={size}"),
-        cache,
-    )
-    .await
+    media::stream(&app, user.user_id, &file.path(id), request).await
 }
 
 async fn person_thumbnail(
     State(app): State<AppState>,
     CurrentUser(user): CurrentUser,
     Path(id): Path<Uuid>,
+    method: Method,
+    headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     if !library::has_person(&app.db, user.user_id, id).await? {
-        return Err(not_found());
+        return Err(media::not_found());
     }
+    let request = media::Request {
+        method: &method,
+        headers: &headers,
+        cache: "private, max-age=86400",
+        download: None,
+    };
     let path = format!("people/{id}/thumbnail");
-    proxy(&app, user.user_id, &path, "private, max-age=86400").await
+    media::stream(&app, user.user_id, &path, request).await
+}
+
+#[derive(Deserialize)]
+struct Download {
+    #[serde(default)]
+    download: bool,
+}
+
+async fn original(
+    State(app): State<AppState>,
+    CurrentUser(user): CurrentUser,
+    Path(id): Path<Uuid>,
+    Query(query): Query<Download>,
+    method: Method,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let detail = library::asset(&app.db, user.user_id, id)
+        .await?
+        .ok_or_else(media::not_found)?;
+    let request = media::Request {
+        method: &method,
+        headers: &headers,
+        cache: PRIVATE,
+        download: query.download.then_some(detail.file_name.as_str()),
+    };
+    media::stream(&app, user.user_id, &media::File::Original.path(id), request).await
+}
+
+/// H.264, for when the browser cannot show the original.
+async fn video(
+    State(app): State<AppState>,
+    CurrentUser(user): CurrentUser,
+    Path(id): Path<Uuid>,
+    method: Method,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    if !library::contains(&app.db, user.user_id, id).await? {
+        return Err(media::not_found());
+    }
+    let request = media::Request {
+        method: &method,
+        headers: &headers,
+        cache: PRIVATE,
+        download: None,
+    };
+    media::stream(
+        &app,
+        user.user_id,
+        &media::File::Compatible.path(id),
+        request,
+    )
+    .await
 }

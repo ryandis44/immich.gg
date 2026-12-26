@@ -75,7 +75,14 @@ test('seed the test Immich', async ({ request }) => {
 		png([40, 80, 200]),
 		'2025-10-01T12:00:00.000Z'
 	);
-	const assets = [clip, red, green, blue];
+	// HEVC, which test browsers cannot decode: Immich transcodes it to H.264.
+	const hevc = await upload(
+		'clip-hevc.mp4',
+		'video/mp4',
+		readFileSync(new URL('./fixtures/clip-hevc.mp4', import.meta.url)),
+		'2025-09-01T12:00:00.000Z'
+	);
+	const assets = [clip, red, green, blue, hevc];
 
 	const tags: { id: string; value: string }[] = await call('put', 'tags', {
 		tags: ['Video Games/Rocket League', 'Video Games/Halo 3']
@@ -83,7 +90,7 @@ test('seed the test Immich', async ({ request }) => {
 	const tag = (value: string, ids: string[]) =>
 		call('put', `tags/${tags.find((t) => t.value === value)!.id}/assets`, { ids });
 	await tag('Video Games/Rocket League', [clip, red]);
-	await tag('Video Games/Halo 3', [green]);
+	await tag('Video Games/Halo 3', [green, hevc]);
 
 	const people: { people: { id: string; name: string }[] } = await call('get', 'people');
 	if (!people.people.some((p) => p.name === 'Ada')) {
@@ -134,5 +141,15 @@ test('seed the test Immich', async ({ request }) => {
 			)
 			.toBe(200);
 	}
+	const size = async (path: string) =>
+		(await request.head(`${immich}/api/assets/${hevc}/${path}`, { headers })).headers()[
+			'content-length'
+		];
+	await expect
+		.poll(async () => (await size('video/playback')) !== (await size('original')), {
+			message: 'Immich has transcoded the HEVC clip',
+			timeout: 90_000
+		})
+		.toBe(true);
 	writeFileSync(seedFile, JSON.stringify(keys));
 });

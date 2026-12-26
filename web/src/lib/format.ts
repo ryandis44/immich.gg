@@ -21,3 +21,12 @@ export const dateTime = (iso: string) =>
 		timeStyle: 'short',
 		timeZone: 'UTC'
 	});
+
+/** A real moment (not a capture time), in the viewer's own time zone. */
+export const instant = (iso: string) =>
+	new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+
+export function expiry(share: { expires_at: string | null; expired?: boolean }): string {
+	if (!share.expires_at) return 'Never expires';
+	return `${share.expired ? 'Expired' : 'Expires'} ${instant(share.expires_at)}`;
+}

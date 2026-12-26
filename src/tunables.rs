@@ -126,6 +126,10 @@ definitions! {
         "Immich tag whose children are game names, e.g. Video Games/Rocket League";
     SYNC_INTERVAL_MINUTES: Int, true, Some("15"), "Library", "Sync every (minutes)",
         "How often libraries are refreshed from Immich";
+    PUBLIC_URL: Url, false, None, "Sharing", "Public URL",
+        "Address used in share links, e.g. https://gg.example.com; empty uses the one you are on";
+    EMBED_MAX_ORIGINAL_MB: Int, true, Some("500"), "Sharing", "Largest original to embed (MiB)",
+        "Discord embeds bigger videos, and ones that are not H.264, using Immich's copy; 0 always uses the copy";
     SESSION_MAX_HOURS: Int, true, Some("720"), "Sessions", "Maximum session length (hours)",
         "Sessions also end when Keycloak stops refreshing them";
 }

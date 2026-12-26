@@ -45,6 +45,8 @@ pub struct Library {
     pub broken: bool,
     /// Trashed assets; like Immich's filtered search, the fake still returns them.
     pub trashed: Vec<Uuid>,
+    /// `(original, compatible copy)` bytes, for assets that need to be real files.
+    pub files: HashMap<Uuid, (Vec<u8>, Vec<u8>)>,
 }
 
 pub type Shared = Arc<Mutex<Library>>;
@@ -196,6 +198,37 @@ async fn tags_for_assets(
     Ok(Json(tagged).into_response())
 }
 
+/// A file that honours a single `bytes=a-b` range.
+fn file(
+    library: &Shared,
+    headers: &HeaderMap,
+    permission: &str,
+    kind: &'static str,
+    body: Vec<u8>,
+) -> Reply {
+    allow(&library.lock().unwrap(), headers, permission)?;
+    let range = headers
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok()?.strip_prefix("bytes=")?.split_once('-'))
+        .and_then(|(a, b)| Some((a.parse::<usize>().ok()?, b.parse::<usize>().ok()?)));
+    let base = [
+        (header::CONTENT_TYPE, kind),
+        (header::ACCEPT_RANGES, "bytes"),
+    ];
+    Ok(match range {
+        // As Immich does.
+        Some((from, _)) if from >= body.len() => refuse(StatusCode::NOT_FOUND, "Not Found"),
+        Some((from, to)) => {
+            let total = body.len();
+            let to = to.min(total - 1);
+            let range = [(header::CONTENT_RANGE, format!("bytes {from}-{to}/{total}"))];
+            let part = body[from..=to].to_vec();
+            (StatusCode::PARTIAL_CONTENT, base, range, part).into_response()
+        }
+        None => (base, body).into_response(),
+    })
+}
+
 fn picture(library: &Shared, headers: &HeaderMap, permission: &str, body: String) -> Reply {
     allow(&library.lock().unwrap(), headers, permission)?;
     Ok(([(header::CONTENT_TYPE, "image/webp")], body).into_response())
@@ -225,9 +258,27 @@ pub fn router(library: Shared) -> Router {
         )
         .route(
             "/api/assets/{id}/original",
-            get(|State(library): State<Shared>, headers: HeaderMap| async move {
-                picture(&library, &headers, "asset.download", "x".into())
-            }),
+            get(
+                |State(library): State<Shared>, headers: HeaderMap, Path(id): Path<Uuid>| async move {
+                    let body = match library.lock().unwrap().files.get(&id) {
+                        Some(files) => files.0.clone(),
+                        None => format!("original of {id}").into_bytes(),
+                    };
+                    file(&library, &headers, "asset.download", "video/quicktime", body)
+                },
+            ),
+        )
+        .route(
+            "/api/assets/{id}/video/playback",
+            get(
+                |State(library): State<Shared>, headers: HeaderMap, Path(id): Path<Uuid>| async move {
+                    let body = match library.lock().unwrap().files.get(&id) {
+                        Some(files) => files.1.clone(),
+                        None => format!("playback of {id}").into_bytes(),
+                    };
+                    file(&library, &headers, "asset.view", "video/mp4", body)
+                },
+            ),
         )
         .route(
             "/api/people/{id}/thumbnail",

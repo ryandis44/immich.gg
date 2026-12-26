@@ -1,20 +1,8 @@
-import { expect, test, type Page } from '@playwright/test';
-import { readFileSync } from 'node:fs';
-import { seedFile } from './seed';
-
-const password = process.env.DEMO_PASSWORD ?? 'demo';
-
-async function signIn(page: Page) {
-	await page.goto('/');
-	await page.getByRole('link', { name: 'Sign in' }).click();
-	await page.locator('#username').fill('admin');
-	await page.locator('#password').fill(password);
-	await page.locator('#kc-login').click();
-	await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible();
-}
+import { expect, test } from '@playwright/test';
+import { seedKeys, signIn } from './helpers';
 
 test('link a key, choose an album and browse the synced library', async ({ page }) => {
-	const keys: { full: string; weak: string } = JSON.parse(readFileSync(seedFile, 'utf8'));
+	const keys = seedKeys();
 	await signIn(page);
 	// A clean slate, whatever an earlier run left behind.
 	expect((await page.request.delete('/api/immich/key')).ok()).toBe(true);
@@ -39,11 +27,11 @@ test('link a key, choose an album and browse the synced library', async ({ page 
 
 	await page.getByRole('checkbox', { name: /Game Clips/ }).check();
 	await page.getByRole('button', { name: 'Save albums' }).click();
-	await expect(page.getByTestId('sync-status')).toContainText('4 items', { timeout: 30_000 });
+	await expect(page.getByTestId('sync-status')).toContainText('5 items', { timeout: 30_000 });
 
 	await page.getByRole('link', { name: 'Open library' }).click();
 	const tiles = page.getByTestId('tile');
-	await expect(tiles).toHaveCount(4);
+	await expect(tiles).toHaveCount(5);
 	// The pictures really arrive from Immich through immich.gg.
 	await expect
 		.poll(() =>
@@ -77,7 +65,7 @@ test('link a key, choose an album and browse the synced library', async ({ page 
 
 	await page.getByRole('link', { name: 'Games' }).click();
 	await page.getByRole('link', { name: /Halo 3/ }).click();
-	await expect(tiles).toHaveCount(1);
+	await expect(tiles).toHaveCount(2);
 	expect(
 		await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
 		'no sideways scrolling'

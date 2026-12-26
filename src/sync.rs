@@ -245,7 +245,7 @@ async fn store(app: &App, claim: &Claim, assets: &[Asset], games: &[(Uuid, Strin
              mime_type = excluded.mime_type, width = excluded.width, height = excluded.height,
              duration_ms = excluded.duration_ms, size_bytes = excluded.size_bytes,
              taken_at = excluded.taken_at, thumbhash = excluded.thumbhash,
-             version = excluded.version
+             version = excluded.version, h264 = NULL, copy_bytes = NULL
          WHERE assets.version <> excluded.version",
     )
     .bind(claim.user)

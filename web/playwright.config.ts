@@ -30,15 +30,16 @@ export default defineConfig({
 		{ name: 'seed', testMatch: /seed\.setup\.ts/, dependencies: ['setup'] },
 		{
 			name: 'library-desktop',
-			testMatch: /library\.spec\.ts/,
+			testMatch: /(library|share)\.spec\.ts/,
 			dependencies: ['seed'],
-			use: devices['Desktop Chrome']
+			// Real Chrome: unlike Playwright's Chromium it has the H.264 and AAC decoders.
+			use: { ...devices['Desktop Chrome'], channel: 'chrome' }
 		},
 		{
 			name: 'library-mobile',
-			testMatch: /library\.spec\.ts/,
+			testMatch: /(library|share)\.spec\.ts/,
 			dependencies: ['seed'],
-			use: devices['Pixel 7']
+			use: { ...devices['Pixel 7'], channel: 'chrome' }
 		}
 	]
 });

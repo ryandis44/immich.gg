@@ -3,8 +3,8 @@
 A self-hosted, gaming-focused frontend for [Immich](https://immich.app). Organize, enrich, browse
 and share your game clips and screenshots in their original quality without duplicating your media.
 
-**Status: phase 2 of 5.** Link your Immich API key, choose albums, and browse your clips and
-screenshots by game, person, type and year. Video playback and sharing come next.
+**Status: phase 3 of 5.** Link your Immich API key, choose albums, browse your clips and
+screenshots by game, person, type and year, play them, and share them with public links.
 
 Needs Immich 4.0 or newer.
 
@@ -66,6 +66,27 @@ named people Immich knows. immich.gg copies this metadata into PostgreSQL every
 `SYNC_INTERVAL_MINUTES`, or on *Sync now*. The pictures and videos stay in Immich and are fetched
 with your own key; only you see your library. Unlinking removes everything that was copied.
 
+## Playback and sharing
+
+Clips play from the original file. If the browser cannot show it (HEVC without a decoder, AVI), the
+player switches to Immich's H.264 copy by itself; *Compatible* selects it by hand. immich.gg never
+transcodes, so the copy's quality is whatever Immich's video transcoding settings produce.
+
+Any item can have public links that expire (1 hour to 30 days, or never) and can be revoked, from
+the viewer or under **Shared**.
+
+- A visitor gets the original file, **including any metadata embedded in it**, plus the game and
+  capture date. Names of people, file names and your name are not shown.
+- Links pasted into Discord embed the picture, or a player. A clip that is 8-bit H.264 with AAC
+  sound and no larger than `EMBED_MAX_ORIGINAL_MB` plays in full quality; anything else plays
+  Immich's copy. immich.gg finds this out from the file's header when it is shared. Discord itself
+  stops at 500 MiB.
+- A link stops working when its item leaves your library (at the next sync), and is deleted when you
+  unlink your API key. Discord may keep a preview it has already fetched.
+- Set `PUBLIC_URL` if you create links on a hostname that visitors cannot reach.
+- Shared media is sent with `Cache-Control: private, no-store`, so a proxy does not keep it after a
+  link is revoked. Do not override that with a cache rule.
+
 ## Configuration
 
 Only the database connection and `APP_SECRET_KEY` must come from the environment. Everything else is
@@ -109,6 +130,8 @@ Setting `IGG_<KEY>` pins a tunable from the environment; it then shows as locked
 | `IMMICH_URL` | required |
 | `GAME_TAG_ROOT` | `Video Games` |
 | `SYNC_INTERVAL_MINUTES` | `15` |
+| `PUBLIC_URL` | the address in use |
+| `EMBED_MAX_ORIGINAL_MB` | `500` |
 | `SESSION_MAX_HOURS` | `720` |
 
 ## Keycloak
@@ -171,7 +194,7 @@ Browser tests run against the Compose stack:
 cd deploy/compose
 # A fresh stack with its own Immich; the first test runs the setup screen.
 docker compose --env-file .env.e2e up -d --build immichgg keycloak immich-server
-cd ../../web && npx playwright install --with-deps chromium && npm run test:e2e
+cd ../../web && npx playwright install --with-deps chromium chrome && npm run test:e2e
 ```
 
 ## License
