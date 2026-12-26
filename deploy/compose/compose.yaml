@@ -1,0 +1,223 @@
+# immich.gg with optional dependencies.
+#
+# 1. cp .env.example .env
+# 2. Choose services with COMPOSE_PROFILES in .env, and say where to find the ones you already run.
+# 3. docker compose up -d --build
+#
+# Only `immichgg` always runs. Every other service belongs to a profile:
+#   postgres, valkey, keycloak, immich, traefik, monitoring
+
+name: immichgg
+
+services:
+  immichgg:
+    image: ${IGG_IMAGE:-ghcr.io/ryandis44/immich.gg:latest}
+    build:
+      context: ../..
+    restart: unless-stopped
+    environment:
+      DB_HOST: ${DB_HOST:-postgres}
+      DB_PORT: ${DB_PORT:-5432}
+      DB_NAME: ${DB_NAME:-immichgg}
+      DB_USER: ${DB_USER:-immichgg}
+      DB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+      DB_SSLMODE: ${DB_SSLMODE:-prefer}
+      APP_SECRET_KEY: ${APP_SECRET_KEY:?set APP_SECRET_KEY in .env}
+      SETUP_TOKEN: ${SETUP_TOKEN:-}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      LOG_FORMAT: ${LOG_FORMAT:-text}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
+      # Settings given here are fixed; empty ones are entered in the web UI.
+      IGG_KEYCLOAK_URL: ${IGG_KEYCLOAK_URL:-}
+      IGG_KEYCLOAK_INTERNAL_URL: ${IGG_KEYCLOAK_INTERNAL_URL:-}
+      IGG_KEYCLOAK_REALM: ${IGG_KEYCLOAK_REALM:-}
+      IGG_KEYCLOAK_CLIENT_ID: ${IGG_KEYCLOAK_CLIENT_ID:-}
+      IGG_KEYCLOAK_CLIENT_SECRET: ${IGG_KEYCLOAK_CLIENT_SECRET:-}
+      IGG_KEYCLOAK_ROLE_CLAIM: ${IGG_KEYCLOAK_ROLE_CLAIM:-}
+      IGG_VALKEY_HOST: ${IGG_VALKEY_HOST:-}
+      IGG_VALKEY_PORT: ${IGG_VALKEY_PORT:-}
+      IGG_VALKEY_USERNAME: ${IGG_VALKEY_USERNAME:-}
+      IGG_VALKEY_PASSWORD: ${IGG_VALKEY_PASSWORD:-}
+      IGG_VALKEY_TLS: ${IGG_VALKEY_TLS:-}
+      IGG_VALKEY_DATABASE: ${IGG_VALKEY_DATABASE:-}
+      IGG_VALKEY_KEY_PREFIX: ${IGG_VALKEY_KEY_PREFIX:-}
+      IGG_IMMICH_URL: ${IGG_IMMICH_URL:-}
+      IGG_STEAMGRIDDB_API_KEY: ${IGG_STEAMGRIDDB_API_KEY:-}
+      IGG_IGDB_CLIENT_ID: ${IGG_IGDB_CLIENT_ID:-}
+      IGG_IGDB_CLIENT_SECRET: ${IGG_IGDB_CLIENT_SECRET:-}
+      IGG_SESSION_MAX_HOURS: ${IGG_SESSION_MAX_HOURS:-}
+    ports:
+      - "${IGG_PORT:-8080}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+        required: false
+      valkey:
+        condition: service_healthy
+        required: false
+      keycloak:
+        condition: service_started
+        required: false
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.immichgg.rule: Host(`${IGG_HOSTNAME:-localhost}`)
+      traefik.http.services.immichgg.loadbalancer.server.port: "8080"
+
+  postgres:
+    profiles: [postgres]
+    image: postgres:18.7-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:-postgres-admin}
+      IGG_DB_NAME: ${DB_NAME:-immichgg}
+      IGG_DB_USER: ${DB_USER:-immichgg}
+      IGG_DB_PASSWORD: ${DB_PASSWORD}
+      KC_DB_PASSWORD: ${KC_DB_PASSWORD:-keycloak}
+    volumes:
+      # PostgreSQL 18 keeps its data in a versioned directory below this one.
+      - postgres-data:/var/lib/postgresql
+      - ./postgres-init.sh:/docker-entrypoint-initdb.d/init.sh:ro
+    healthcheck:
+      # Over TCP, so that the temporary server running the init script does not count.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  valkey:
+    profiles: [valkey]
+    image: valkey/valkey:9.2.2-alpine
+    restart: unless-stopped
+    environment:
+      VALKEY_APP_USER: ${IGG_VALKEY_USERNAME:-immichgg}
+      VALKEY_APP_PASSWORD: ${IGG_VALKEY_PASSWORD:-valkey-app}
+      VALKEY_APP_PREFIX: ${IGG_VALKEY_KEY_PREFIX:-igg:}
+    volumes:
+      - valkey-data:/data
+      - ./valkey-start.sh:/usr/local/bin/valkey-start.sh:ro
+    entrypoint: ["sh", "/usr/local/bin/valkey-start.sh"]
+    healthcheck:
+      test: ["CMD-SHELL", 'valkey-cli --user "$$VALKEY_APP_USER" --pass "$$VALKEY_APP_PASSWORD" --no-auth-warning ping | grep -q PONG']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  keycloak:
+    profiles: [keycloak]
+    image: quay.io/keycloak/keycloak:26.8.3
+    restart: unless-stopped
+    # Development mode: plain HTTP, for trying immich.gg out. Not for production.
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN:-admin}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-admin}
+      KC_DB: postgres
+      KC_DB_URL_HOST: ${KC_DB_HOST:-postgres}
+      KC_DB_URL_DATABASE: keycloak
+      KC_DB_USERNAME: keycloak
+      KC_DB_PASSWORD: ${KC_DB_PASSWORD:-keycloak}
+      KC_HOSTNAME: ${KEYCLOAK_PUBLIC_URL:-http://localhost:8081}
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+      KC_HTTP_ENABLED: "true"
+      # Substituted into realm.json on first start.
+      REALM_CLIENT_SECRET: ${IGG_KEYCLOAK_CLIENT_SECRET:-change-this-client-secret}
+      REALM_APP_URL: ${IGG_PUBLIC_URL:-http://localhost:8080}
+      REALM_DEMO_PASSWORD: ${DEMO_PASSWORD:-demo}
+    ports:
+      - "${KEYCLOAK_PORT:-8081}:8080"
+    volumes:
+      - ./keycloak/realm.json:/opt/keycloak/data/import/realm.json:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+        required: false
+
+  immich-server:
+    profiles: [immich]
+    image: ghcr.io/immich-app/immich-server:${IMMICH_VERSION:-v4}
+    restart: unless-stopped
+    environment:
+      DB_HOSTNAME: immich-database
+      DB_USERNAME: postgres
+      DB_PASSWORD: ${IMMICH_DB_PASSWORD:-immich}
+      DB_DATABASE_NAME: immich
+      REDIS_HOSTNAME: immich-valkey
+    volumes:
+      - ${IMMICH_UPLOAD_LOCATION:-immich-library}:/data
+      - immich-cache:/cache
+    ports:
+      - "${IMMICH_PORT:-2283}:2283"
+    depends_on: [immich-database, immich-valkey]
+
+  immich-machine-learning:
+    profiles: [immich]
+    image: ghcr.io/immich-app/immich-machine-learning:${IMMICH_VERSION:-v4}
+    restart: unless-stopped
+    volumes:
+      - immich-model-cache:/cache
+
+  immich-database:
+    profiles: [immich]
+    image: ghcr.io/immich-app/postgres:19-vectorchord1.5.0
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${IMMICH_DB_PASSWORD:-immich}
+      POSTGRES_DB: immich
+      POSTGRES_INITDB_ARGS: "--data-checksums"
+    volumes:
+      - immich-database:/var/lib/postgresql/data
+    shm_size: 128mb
+
+  immich-valkey:
+    profiles: [immich]
+    image: valkey/valkey:9.2.2-alpine
+    restart: unless-stopped
+
+  traefik:
+    profiles: [traefik]
+    image: traefik:v3.8.2
+    restart: unless-stopped
+    command:
+      - --providers.docker=true
+      - --providers.docker.exposedbydefault=false
+      - --entrypoints.web.address=:80
+    ports:
+      - "${TRAEFIK_PORT:-80}:80"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+
+  prometheus:
+    profiles: [monitoring]
+    image: prom/prometheus:v3.17.0
+    restart: unless-stopped
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-9091}:9090"
+
+  grafana:
+    profiles: [monitoring]
+    image: grafana/grafana:13.4.0
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+    volumes:
+      - ./grafana/datasources.yml:/etc/grafana/provisioning/datasources/immichgg.yml:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "${GRAFANA_PORT:-3000}:3000"
+
+volumes:
+  postgres-data:
+  valkey-data:
+  immich-library:
+  immich-cache:
+  immich-model-cache:
+  immich-database:
+  prometheus-data:
+  grafana-data:
