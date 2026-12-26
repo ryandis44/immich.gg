@@ -63,7 +63,7 @@ jobs:
     runs-on: ubuntu-24.04
     needs: [server, web]
     env:
-      COMPOSE: docker compose --env-file .env.e2e -f compose.yaml -f compose.e2e.yaml
+      COMPOSE: docker compose --env-file .env.e2e
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -77,10 +77,11 @@ jobs:
           cache-to: type=gha,mode=max
       - name: Start the stack
         working-directory: deploy/compose
-        run: $COMPOSE up -d --no-build
-      - name: Wait for Keycloak and immich.gg
+        # Immich's machine learning service is left out: the tests tag people by hand.
+        run: $COMPOSE up -d --no-build immichgg keycloak immich-server
+      - name: Wait for Keycloak, Immich and immich.gg
         run: |
-          for url in http://localhost:8081/realms/immichgg/.well-known/openid-configuration http://localhost:8080/readyz; do
+          for url in http://localhost:8081/realms/immichgg/.well-known/openid-configuration http://localhost:8080/readyz http://localhost:2283/api/server/ping; do
             curl --fail --silent --show-error --retry 60 --retry-delay 3 --retry-all-errors --output /dev/null "$url"
           done
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0

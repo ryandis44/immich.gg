@@ -1,6 +1,0 @@
-# For the browser tests: a stand-in for Immich, and every setting left to the setup screen.
-services:
-  immich-stub:
-    image: nginx:1.29-alpine
-    volumes:
-      - ./immich-stub.conf:/etc/nginx/conf.d/default.conf:ro

@@ -10,3 +10,4 @@ web/build
 web/.svelte-kit
 web/test-results
 web/playwright-report
+web/e2e/.seed.json

@@ -1,0 +1,488 @@
+mod common;
+
+use common::{
+    fake_immich::{ALL, FakeAsset},
+    *,
+};
+use immichgg::sync;
+use reqwest::{Client, StatusCode, header};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+const KEY: &str = "good-key";
+
+fn id(n: u128) -> Uuid {
+    Uuid::from_u128(0x1111_1111_1111_4111_8111_0000_0000_0000 + n)
+}
+
+const ADA: u128 = 100;
+const GRACE: u128 = 101;
+const CLIPS: u128 = 200;
+const OTHER: u128 = 201;
+
+/// Five assets in the clips album and one outside it.
+fn seed(test: &TestApp) {
+    let mut library = test.fake.library.lock().unwrap();
+    library.keys.insert(KEY.into(), ALL.to_vec());
+    let asset = |n, video, taken, people: &[(u128, Option<&'static str>, bool)]| FakeAsset {
+        id: id(n),
+        video,
+        taken,
+        people: people
+            .iter()
+            .map(|&(p, name, h)| (id(p), name, h))
+            .collect(),
+    };
+    library.assets = vec![
+        asset(
+            1,
+            true,
+            "2026-03-01T10:00:00.000Z",
+            &[(ADA, Some("Ada"), false)],
+        ),
+        asset(
+            2,
+            false,
+            "2026-02-01T10:00:00.000Z",
+            &[(ADA, Some("Ada"), false), (GRACE, Some("Grace"), false)],
+        ),
+        asset(3, false, "2025-12-31T23:59:59.000Z", &[(102, None, false)]),
+        asset(
+            4,
+            true,
+            "2025-06-01T10:00:00.000Z",
+            &[(103, Some("Hidden"), true)],
+        ),
+        asset(5, false, "2024-01-01T00:00:00.000Z", &[]),
+        asset(6, false, "2023-01-01T00:00:00.000Z", &[]),
+    ];
+    library.albums = vec![
+        (id(CLIPS), "Game clips", (1..=5).map(id).collect()),
+        (id(OTHER), "Holiday", vec![id(6)]),
+    ];
+    library.tags = vec![
+        (id(300), "Video Games/Halo", vec![id(1), id(2), id(6)]),
+        (id(301), "Video Games/Halo/Forge", vec![id(2)]),
+        (id(302), "Video Games/Portal", vec![id(2), id(4)]),
+        (id(303), "People/Ada", vec![id(3)]),
+        (id(304), "Video Games", vec![id(5)]),
+    ];
+}
+
+async fn body(response: reqwest::Response) -> Value {
+    response.json().await.unwrap()
+}
+
+async fn send(
+    test: &TestApp,
+    client: &Client,
+    method: reqwest::Method,
+    path: &str,
+    input: Value,
+) -> (StatusCode, Value) {
+    let response = client
+        .request(method, format!("{}{path}", test.url))
+        .json(&input)
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    (status, response.json().await.unwrap_or(Value::Null))
+}
+
+/// A signed-in browser with the key linked, the clips album chosen and synced.
+async fn synced(test: &TestApp) -> Client {
+    seed(test);
+    let (browser, _) = test.sign_in(Person::new("ada", Some("user"))).await;
+    let (status, saved) = send(
+        test,
+        &browser,
+        reqwest::Method::PUT,
+        "/api/immich/key",
+        json!({ "api_key": KEY }),
+    )
+    .await;
+    assert_eq!(
+        (status, &saved["saved"]),
+        (StatusCode::OK, &json!(true)),
+        "{saved}"
+    );
+    let (status, _) = send(
+        test,
+        &browser,
+        reqwest::Method::PUT,
+        "/api/immich/albums",
+        json!({ "album_ids": [id(CLIPS)] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(sync::sync_next(&test.app).await.unwrap());
+    browser
+}
+
+async fn ids(test: &TestApp, browser: &Client, query: &str) -> Vec<Uuid> {
+    let page = body(
+        test.get(browser, &format!("/api/library/assets?{query}"))
+            .await,
+    )
+    .await;
+    page["items"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{page}"))
+        .iter()
+        .map(|i| i["id"].as_str().unwrap().parse().unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn key_permissions_are_checked_one_by_one() {
+    let test = TestApp::configured().await;
+    seed(&test);
+    test.fake.library.lock().unwrap().keys.insert(
+        "weak-key".into(),
+        vec!["asset.read", "album.read", "person.read"],
+    );
+    let (browser, _) = test.sign_in(Person::new("ada", Some("user"))).await;
+
+    let (_, result) = send(
+        &test,
+        &browser,
+        reqwest::Method::POST,
+        "/api/immich/key/test",
+        json!({ "api_key": "weak-key" }),
+    )
+    .await;
+    assert_eq!(result["ok"], false);
+    let granted: Vec<(&str, bool)> = result["permissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| (p["name"].as_str().unwrap(), p["granted"].as_bool().unwrap()))
+        .collect();
+    assert_eq!(
+        granted,
+        [
+            ("asset.read", true),
+            ("asset.view", false),
+            ("asset.download", false),
+            ("album.read", true),
+            ("tag.read", false),
+            ("person.read", true),
+            ("user.read", false),
+        ]
+    );
+
+    // A key lacking something required is not stored.
+    let (_, refused) = send(
+        &test,
+        &browser,
+        reqwest::Method::PUT,
+        "/api/immich/key",
+        json!({ "api_key": "weak-key" }),
+    )
+    .await;
+    assert_eq!(refused["saved"], false);
+    let account = body(test.get(&browser, "/api/immich/account").await).await;
+    assert_eq!(account["account"], Value::Null);
+
+    let (status, wrong) = send(
+        &test,
+        &browser,
+        reqwest::Method::PUT,
+        "/api/immich/key",
+        json!({ "api_key": "no-such-key" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(wrong["error"], "Immich rejected the API key");
+    test.stop().await;
+}
+
+#[tokio::test]
+async fn the_key_is_sealed_and_never_returned() {
+    let test = TestApp::configured().await;
+    let browser = synced(&test).await;
+    let account = test
+        .get(&browser, "/api/immich/account")
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(!account.contains(KEY), "{account}");
+    assert!(account.contains("Fake Immich User"));
+    let (stored,): (String,) = sqlx::query_as("SELECT api_key FROM immich_accounts")
+        .fetch_one(&test.app.db)
+        .await
+        .unwrap();
+    assert!(stored.starts_with("enc:v1:") && !stored.contains(KEY));
+
+    // The stored key can be tested again without typing it.
+    let (_, result) = send(
+        &test,
+        &browser,
+        reqwest::Method::POST,
+        "/api/immich/key/test",
+        json!({}),
+    )
+    .await;
+    assert_eq!(result["ok"], true);
+    test.stop().await;
+}
+
+#[tokio::test]
+async fn sync_builds_games_and_people_from_the_chosen_albums() {
+    let test = TestApp::configured().await;
+    let browser = synced(&test).await;
+
+    let account = body(test.get(&browser, "/api/immich/account").await).await;
+    assert_eq!(account["account"]["sync"]["assets"], 5);
+    assert_eq!(account["account"]["sync"]["error"], Value::Null);
+    assert!(account["account"]["sync"]["synced_at"].is_string());
+
+    let facets = body(test.get(&browser, "/api/library/facets").await).await;
+    assert_eq!(
+        (&facets["videos"], &facets["images"]),
+        (&json!(2), &json!(3))
+    );
+    // Assets 3 and 5 carry tags, but none that names a game.
+    assert_eq!(facets["untagged"], 2);
+    let games: Vec<(&str, i64, i64)> = facets["games"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| {
+            (
+                g["name"].as_str().unwrap(),
+                g["count"].as_i64().unwrap(),
+                g["videos"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(games, [("Halo", 2, 1), ("Portal", 2, 1)]);
+    assert_eq!(facets["games"][0]["cover_id"], json!(id(1)));
+    // Unnamed and hidden faces are left out.
+    let people: Vec<&str> = facets["people"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(people, ["Ada", "Grace"]);
+    assert_eq!(facets["years"], json!([2026, 2025, 2024]));
+
+    let detail = body(
+        test.get(&browser, &format!("/api/library/assets/{}", id(2)))
+            .await,
+    )
+    .await;
+    assert_eq!(detail["games"], json!(["Halo", "Portal"]));
+    assert_eq!(detail["people"].as_array().unwrap().len(), 2);
+    assert_eq!(detail["size_bytes"], 1234);
+    test.stop().await;
+}
+
+#[tokio::test]
+async fn browsing_filters_orders_and_pages() {
+    let test = TestApp::configured().await;
+    let browser = synced(&test).await;
+    let all: Vec<Uuid> = (1..=5).map(id).collect();
+
+    assert_eq!(ids(&test, &browser, "").await, all);
+    let mut oldest = all.clone();
+    oldest.reverse();
+    assert_eq!(ids(&test, &browser, "order=asc").await, oldest);
+    assert_eq!(ids(&test, &browser, "game=Portal").await, [id(2), id(4)]);
+    assert_eq!(ids(&test, &browser, "untagged=true").await, [id(3), id(5)]);
+    assert_eq!(ids(&test, &browser, "type=video").await, [id(1), id(4)]);
+    assert_eq!(ids(&test, &browser, "year=2025").await, [id(3), id(4)]);
+    assert_eq!(
+        ids(&test, &browser, &format!("person={}&type=image", id(ADA))).await,
+        [id(2)]
+    );
+    assert!(
+        ids(&test, &browser, "game=Halo'%20OR%201=1--")
+            .await
+            .is_empty()
+    );
+
+    for order in ["desc", "asc"] {
+        let mut seen = Vec::new();
+        let mut cursor = String::new();
+        loop {
+            let path = format!("/api/library/assets?limit=2&order={order}&cursor={cursor}");
+            let page = body(test.get(&browser, &path).await).await;
+            seen.extend(
+                page["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|i| i["id"].as_str().unwrap().parse::<Uuid>().unwrap()),
+            );
+            match page["next_cursor"].as_str() {
+                Some(next) => cursor = next.to_owned(),
+                None => break,
+            }
+        }
+        let expected = if order == "desc" { &all } else { &oldest };
+        assert_eq!(&seen, expected, "{order}");
+    }
+    test.stop().await;
+}
+
+#[tokio::test]
+async fn resync_follows_immich_and_failures_keep_the_library() {
+    let test = TestApp::configured().await;
+    let browser = synced(&test).await;
+    // Nothing is due straight after a sync.
+    assert!(!sync::sync_next(&test.app).await.unwrap());
+
+    {
+        let mut library = test.fake.library.lock().unwrap();
+        library.albums[0].2.retain(|a| *a != id(1));
+        library.tags[2].2 = vec![id(5)];
+    }
+    let resync = async || {
+        let (status, _) = send(
+            &test,
+            &browser,
+            reqwest::Method::POST,
+            "/api/immich/sync",
+            json!({}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        assert!(sync::sync_next(&test.app).await.unwrap());
+    };
+    resync().await;
+    assert_eq!(ids(&test, &browser, "").await, [id(2), id(3), id(4), id(5)]);
+    assert_eq!(ids(&test, &browser, "game=Portal").await, [id(5)]);
+
+    test.fake.library.lock().unwrap().broken = true;
+    resync().await;
+    let account = body(test.get(&browser, "/api/immich/account").await).await;
+    let error = account["account"]["sync"]["error"].as_str().unwrap();
+    assert!(error.contains("search is broken"), "{error}");
+    assert_eq!(ids(&test, &browser, "").await.len(), 4);
+
+    // Trashed in Immich, though still in the album.
+    {
+        let mut library = test.fake.library.lock().unwrap();
+        library.broken = false;
+        library.trashed = vec![id(3)];
+    }
+    resync().await;
+    assert_eq!(ids(&test, &browser, "").await, [id(2), id(4), id(5)]);
+
+    // An album that is no longer shared empties the library rather than failing.
+    {
+        let mut library = test.fake.library.lock().unwrap();
+        library.albums.remove(0);
+    }
+    resync().await;
+    assert!(ids(&test, &browser, "").await.is_empty());
+    test.stop().await;
+}
+
+#[tokio::test]
+async fn only_one_worker_syncs_an_account() {
+    let test = TestApp::configured().await;
+    let _browser = synced(&test).await;
+    sqlx::query("UPDATE immich_accounts SET sync_requested_at = now()")
+        .execute(&test.app.db)
+        .await
+        .unwrap();
+    let results = tokio::join!(
+        sync::sync_next(&test.app),
+        sync::sync_next(&test.app),
+        sync::sync_next(&test.app),
+    );
+    let ran = [results.0, results.1, results.2]
+        .into_iter()
+        .filter(|r| *r.as_ref().unwrap())
+        .count();
+    assert_eq!(ran, 1);
+    test.stop().await;
+}
+
+#[tokio::test]
+async fn libraries_are_private_to_their_owner() {
+    let test = TestApp::configured().await;
+    let owner = synced(&test).await;
+    let (other, _) = test.sign_in(Person::new("uma", Some("admin"))).await;
+
+    let picture = format!("/api/library/assets/{}/thumbnail?v=1", id(1));
+    let response = test.get(&owner, &picture).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "image/webp");
+    assert_eq!(
+        response.headers()[header::CACHE_CONTROL],
+        "private, max-age=31536000, immutable"
+    );
+    assert_eq!(
+        response.text().await.unwrap(),
+        format!("thumbnail of {}", id(1))
+    );
+    let face = format!("/api/library/people/{}/thumbnail", id(ADA));
+    assert_eq!(test.get(&owner, &face).await.status(), StatusCode::OK);
+
+    // Not in the owner's chosen albums, although the key could fetch it.
+    let outside = format!("/api/library/assets/{}/thumbnail", id(6));
+    assert_eq!(
+        test.get(&owner, &outside).await.status(),
+        StatusCode::NOT_FOUND
+    );
+
+    for path in [&picture, &face, &format!("/api/library/assets/{}", id(1))] {
+        assert_eq!(
+            test.get(&other, path).await.status(),
+            StatusCode::NOT_FOUND,
+            "{path}"
+        );
+        assert_eq!(
+            test.get(&client(), path).await.status(),
+            StatusCode::UNAUTHORIZED,
+            "{path}"
+        );
+    }
+    assert!(ids(&test, &other, "").await.is_empty());
+    test.stop().await;
+}
+
+#[tokio::test]
+async fn unlinking_removes_everything_synced() {
+    let test = TestApp::configured().await;
+    let browser = synced(&test).await;
+    let (status, _) = send(
+        &test,
+        &browser,
+        reqwest::Method::DELETE,
+        "/api/immich/key",
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    for table in [
+        "immich_accounts",
+        "immich_albums",
+        "assets",
+        "asset_games",
+        "people",
+    ] {
+        let (count,): (i64,) =
+            sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
+                .fetch_one(&test.app.db)
+                .await
+                .unwrap();
+        assert_eq!(count, 0, "{table}");
+    }
+    let (status, _) = send(
+        &test,
+        &browser,
+        reqwest::Method::POST,
+        "/api/immich/sync",
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    test.stop().await;
+}

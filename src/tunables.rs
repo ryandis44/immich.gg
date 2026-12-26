@@ -122,6 +122,10 @@ definitions! {
         "Namespace for every key this application writes";
     IMMICH_URL: Url, true, None, "Immich", "Immich URL",
         "URL the server uses to reach Immich, without /api";
+    GAME_TAG_ROOT: Text, true, Some("Video Games"), "Library", "Game tag",
+        "Immich tag whose children are game names, e.g. Video Games/Rocket League";
+    SYNC_INTERVAL_MINUTES: Int, true, Some("15"), "Library", "Sync every (minutes)",
+        "How often libraries are refreshed from Immich";
     SESSION_MAX_HOURS: Int, true, Some("720"), "Sessions", "Maximum session length (hours)",
         "Sessions also end when Keycloak stops refreshing them";
 }

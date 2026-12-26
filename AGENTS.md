@@ -12,6 +12,15 @@ Rust (Axum, sqlx) backend in `src/`, SvelteKit 3 single-page app in `web/`, Comp
   (`src/tunables.rs`), so that it can be overridden with `IGG_<KEY>`.
 - Never edit an applied migration; add a new one in `migrations/`.
 - Traffic goes through Cloudflare: uploads must be chunked.
+- Use the existing Compose project in `deploy/compose` (and its `.env`); do not create another one.
+- Anything from Immich is per user: scope every library query by `user_id`.
+
+## Immich API notes (4.0)
+
+- Page searches with `filter` and `nextCursor`. The legacy `albumIds` parameters page with
+  `nextPage`, so following only `nextCursor` silently stops at one page.
+- `filter` searches also return trashed assets; skip them.
+- Tags for many assets: `POST /tags/assets/search`. No endpoint reports video codecs.
 
 ## Development on Windows
 

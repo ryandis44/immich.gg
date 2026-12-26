@@ -3,7 +3,10 @@
 A self-hosted, gaming-focused frontend for [Immich](https://immich.app). Organize, enrich, browse
 and share your game clips and screenshots in their original quality without duplicating your media.
 
-**Status: phase 1 of 5.** Sign-in, first-run setup and settings work; the library does not exist yet.
+**Status: phase 2 of 5.** Link your Immich API key, choose albums, and browse your clips and
+screenshots by game, person, type and year. Video playback and sharing come next.
+
+Needs Immich 4.0 or newer.
 
 | Phase | Contents |
 | --- | --- |
@@ -40,6 +43,28 @@ Open <http://localhost:8080> and sign in as `admin` or `user` (password `demo`).
 | `monitoring` | Prometheus and Grafana | scrape `immichgg:9090/metrics` |
 
 The bundled services are for trying things out: plain HTTP and example passwords.
+
+## Your library
+
+Under **Account**, each user links their own Immich API key and picks albums. Create the key in
+Immich under *Account settings > API keys* with:
+
+| Permission | Used for |
+| --- | --- |
+| `asset.read` | Listing clips and screenshots |
+| `asset.view` | Thumbnails and previews |
+| `asset.download` | Originals (playback and sharing, phase 3) |
+| `album.read` | Choosing albums |
+| `tag.read` | Games |
+| `person.read` | People |
+| `user.read` | Optional: shows whose key is linked |
+
+*Test key* shows which of these are granted; a key missing a required one is not saved.
+
+Games are the tags below `Video Games` (for example `Video Games/Rocket League`), people are the
+named people Immich knows. immich.gg copies this metadata into PostgreSQL every
+`SYNC_INTERVAL_MINUTES`, or on *Sync now*. The pictures and videos stay in Immich and are fetched
+with your own key; only you see your library. Unlinking removes everything that was copied.
 
 ## Configuration
 
@@ -82,6 +107,8 @@ Setting `IGG_<KEY>` pins a tunable from the environment; it then shows as locked
 | `VALKEY_DATABASE` | `0` |
 | `VALKEY_KEY_PREFIX` | `igg:` |
 | `IMMICH_URL` | required |
+| `GAME_TAG_ROOT` | `Video Games` |
+| `SYNC_INTERVAL_MINUTES` | `15` |
 | `SESSION_MAX_HOURS` | `720` |
 
 ## Keycloak
@@ -142,7 +169,8 @@ Browser tests run against the Compose stack:
 
 ```sh
 cd deploy/compose
-docker compose --env-file .env.e2e -f compose.yaml -f compose.e2e.yaml up -d --build
+# A fresh stack with its own Immich; the first test runs the setup screen.
+docker compose --env-file .env.e2e up -d --build immichgg keycloak immich-server
 cd ../../web && npx playwright install --with-deps chromium && npm run test:e2e
 ```
 

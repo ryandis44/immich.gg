@@ -1,7 +1,7 @@
 use std::{net::SocketAddr, process::ExitCode, time::Duration};
 
 use anyhow::{Context, Result};
-use immichgg::{App, VERSION, config::Config, http, telemetry};
+use immichgg::{App, VERSION, config::Config, http, sync, telemetry};
 use tokio::net::TcpListener;
 use tracing::{error, info};
 
@@ -33,6 +33,7 @@ async fn serve() -> Result<()> {
 
     let watcher = app.clone();
     tokio::spawn(async move { watcher.tunables.watch().await });
+    tokio::spawn(sync::run(app.clone()));
 
     if let Some(address) = app.config.metrics_addr {
         let listener = TcpListener::bind(address)

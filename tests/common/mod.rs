@@ -2,6 +2,11 @@
 //! Keycloak and Immich. Needs PostgreSQL 18+ (a role that may create databases) and Valkey, located
 //! by `TEST_DB_*` and `TEST_VALKEY_*`.
 
+// Each test binary uses its own share of these helpers.
+#![allow(dead_code)]
+
+pub mod fake_immich;
+
 use std::{
     collections::HashMap,
     net::SocketAddr,
@@ -85,6 +90,7 @@ pub struct KeycloakState {
 pub struct Fake {
     pub url: String,
     pub state: Arc<Mutex<KeycloakState>>,
+    pub library: fake_immich::Shared,
     signing_key: Arc<EncodingKey>,
     public_key: Arc<String>,
 }
@@ -100,6 +106,7 @@ impl Fake {
                 expires_in: 300,
                 ..Default::default()
             })),
+            library: Default::default(),
             signing_key: Arc::new(EncodingKey::from_ed_der(pkcs8.as_ref())),
             public_key: Arc::new(URL_SAFE_NO_PAD.encode(pair.public_key().as_ref())),
         };
@@ -119,7 +126,8 @@ impl Fake {
                 "/api/server/version",
                 get(|| async { Json(json!({"major": 4, "minor": 0, "patch": 1})) }),
             )
-            .with_state(fake.clone());
+            .with_state(fake.clone())
+            .merge(fake_immich::router(fake.library.clone()));
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         fake
     }

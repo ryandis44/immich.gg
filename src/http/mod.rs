@@ -1,5 +1,6 @@
 mod auth;
 mod error;
+mod library;
 mod setup;
 
 use std::{net::SocketAddr, time::Instant};
@@ -42,6 +43,7 @@ pub fn router(app: AppState) -> Router {
             get(setup::admin_fields).put(setup::admin_save),
         )
         .route("/api/admin/settings/test", post(setup::admin_test))
+        .merge(library::api())
         .route(
             "/api/{*path}",
             any(|| async { ApiError::new(StatusCode::NOT_FOUND, "not found") }),
@@ -62,6 +64,7 @@ pub fn router(app: AppState) -> Router {
         .route("/healthz", get(|| async { "ok" }))
         .route("/readyz", get(ready))
         .merge(api)
+        .merge(library::media())
         .fallback_service(spa)
         .layer(middleware::from_fn_with_state(app.clone(), same_origin))
         .layer(middleware::from_fn(response_headers))

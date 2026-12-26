@@ -12,7 +12,7 @@ const values: Record<string, string> = {
 	VALKEY_HOST: 'valkey',
 	VALKEY_USERNAME: 'immichgg',
 	VALKEY_PASSWORD: 'valkey-app',
-	IMMICH_URL: 'http://immich-stub'
+	IMMICH_URL: 'http://immich-server:2283'
 };
 
 test('a fresh instance is set up through the wizard', async ({ page }) => {
@@ -33,7 +33,7 @@ test('a fresh instance is set up through the wizard', async ({ page }) => {
 	await page.getByRole('button', { name: 'Test connections' }).click();
 	await expect(checks.getByText('Connected, read and write allowed')).toBeVisible();
 	await expect(checks.getByText('client credentials accepted')).toBeVisible();
-	await expect(checks.getByText('Immich 4.0.1')).toBeVisible();
+	await expect(checks.getByText(/Immich 4\./)).toBeVisible();
 
 	await page.getByRole('button', { name: 'Save' }).click();
 	await expect(page.getByRole('link', { name: 'Sign in' })).toBeVisible();

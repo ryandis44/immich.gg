@@ -1,10 +1,13 @@
+pub mod accounts;
 pub mod config;
 pub mod crypto;
 pub mod http;
 pub mod immich;
+pub mod library;
 pub mod oidc;
 pub mod session;
 pub mod settings;
+pub mod sync;
 pub mod telemetry;
 pub mod tunables;
 pub mod valkey;
@@ -35,6 +38,8 @@ pub struct App {
     pub valkey: valkey::Valkey,
     pub oidc: oidc::Oidc,
     pub http: reqwest::Client,
+    /// Wakes the sync worker when something was requested on this instance.
+    pub sync_wake: tokio::sync::Notify,
 }
 
 pub type AppState = Arc<App>;
@@ -72,6 +77,7 @@ impl App {
             secrets,
             tunables,
             http,
+            sync_wake: Default::default(),
         }))
     }
 

@@ -25,6 +25,20 @@ export default defineConfig({
 			testMatch: /auth\.spec\.ts/,
 			dependencies: ['setup'],
 			use: devices['Pixel 7']
+		},
+		// Fills the test Immich; the library tests then link to it.
+		{ name: 'seed', testMatch: /seed\.setup\.ts/, dependencies: ['setup'] },
+		{
+			name: 'library-desktop',
+			testMatch: /library\.spec\.ts/,
+			dependencies: ['seed'],
+			use: devices['Desktop Chrome']
+		},
+		{
+			name: 'library-mobile',
+			testMatch: /library\.spec\.ts/,
+			dependencies: ['seed'],
+			use: devices['Pixel 7']
 		}
 	]
 });
